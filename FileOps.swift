@@ -178,8 +178,15 @@ func copyPaths(_ urls: [URL]) {
     let pb = NSPasteboard.general; pb.clearContents(); pb.setString(urls.map { $0.path }.joined(separator: "\n"), forType: .string)
 }
 func freeSpace(_ u: URL) -> Int64? {
-    guard let v = try? u.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]) else { return nil }
-    return v.volumeAvailableCapacityForImportantUsage
+    var clean = u
+    clean.removeAllCachedResourceValues()
+    let v = try? clean.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+    if let imp = v?.volumeAvailableCapacityForImportantUsage, imp > 0 { return imp }
+    if let std = v?.volumeAvailableCapacity, std > 0 { return Int64(std) }
+    if let attr = (try? FileManager.default.attributesOfFileSystem(forPath: clean.path))?[.systemFreeSize] as? NSNumber, attr.int64Value > 0 {
+        return attr.int64Value
+    }
+    return v?.volumeAvailableCapacityForImportantUsage ?? v?.volumeAvailableCapacity.map(Int64.init)
 }
 
 struct FBError: LocalizedError { let msg: String; init(_ m: String) { msg = m }; var errorDescription: String? { msg } }

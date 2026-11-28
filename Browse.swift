@@ -241,48 +241,88 @@ struct ColumnBrowser: View {
     @StateObject var loader = ColumnLoader()
     var columns: [URL] { [tab.path] + tab.columnChain }
     var previewItem: FileItem? {
-        guard tab.selection.count == 1, let u = tab.selection.first, u.deletingLastPathComponent().path == columns.last?.path else { return nil }
+        guard tab.selection.count == 1, let u = tab.selection.first, samePath(u.deletingLastPathComponent(), columns.last) else { return nil }
         let it = makeItem(u); return it.isFolderLike ? nil : it
     }
     var body: some View {
         GeometryReader { geo in
         let preview = previewItem
         let L = ColumnLayout(paneWidth: geo.size.width, columns: columns.count, preview: preview != nil)
+        let needsHScroll = L.total > geo.size.width + 0.5
+        let scrollerH: CGFloat = needsHScroll ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let colH = max(0, geo.size.height - scrollerH)
+        let pw = geo.size.width
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     ForEach(Array(columns.enumerated()), id: \.offset) { i, dir in
                         // 每栏固定 230 点宽，层级再深也不压缩（访达行为：横向滚动）
-                        column(i, dir, height: geo.size.height).frame(width: ColumnLayout.columnWidth).fixedSize(horizontal: true, vertical: false).id("col\(i)")
-                        Divider()
+                        column(i, dir, height: colH).frame(width: ColumnLayout.columnWidth, height: colH).fixedSize(horizontal: true, vertical: false).id("col\(i)")
+                        Divider().frame(height: colH)
                     }
                     if let p = preview {
-                        ColumnPreview(item: p).frame(width: L.previewWidth, height: geo.size.height).id("preview")
+                        ColumnPreview(item: p).frame(width: L.previewWidth, height: colH).id("preview")
                     }
                     // 最后一栏右侧的空白：右键、放下都作用于最深的那个文件夹
-                    Color.clear.frame(width: L.filler, height: geo.size.height)
+                    Color.clear.frame(width: L.filler, height: colH)
                         .contentShape(Rectangle())
                         .onTapGesture { app.focusPane(index); deselect(in: columns.count - 1) }
                         .background(ItemMarkerView(url: columns.last ?? tab.path, tab: tab, bg: true))
                         .onDrop(of: [.fileURL], delegate: FinderDrop(app: app, dir: columns.last ?? tab.path))
                         .id("tail")
                 }
-                // 内容宽度明确给出：栏数 × 231 + 预览栏 + 右侧空白，任何情况下都不会被挤压
-                .frame(width: L.total, height: geo.size.height, alignment: .leading)
+                // 内容宽度明确给出：栏数 × 231 + 预览栏 + 右侧空白，任何情况下都不会被挤压；
+                // 高度预留底部横向滚动条（15pt），防止 HostingScrollView 往下撑出 GeometryReader 而使滚动条被底部状态栏遮挡。
+                .frame(width: L.total, height: colH, alignment: .leading)
+                .background(ColumnHScrollerAnchor(needsScroll: needsHScroll))
             }
-            // 底部横向滚动条（跟随系统设置：自动隐藏 / 始终显示）
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
             .scrollIndicators(.visible, axes: .horizontal)
-            // 滚到最新一栏（连同右边的空白）；等这一轮排版完成后再滚，新加的栏才有位置
-            .onAppear { DispatchQueue.main.async { proxy.scrollTo("tail", anchor: .trailing) } }
-            .onChange(of: tab.columnChain) { _ in DispatchQueue.main.async { withAnimation { proxy.scrollTo("tail", anchor: .trailing) } } }
+            // 滚到最新一栏：当窄分栏内显示预览且宽度不足以同时容纳「当前活动栏 + 预览栏」时，优先对齐当前活动栏左边缘，保证文件夹/文件名不被挤出左边界
+            .onAppear {
+                DispatchQueue.main.async {
+                    scrollToActive(proxy: proxy, paneWidth: pw)
+                }
+            }
+            .onChange(of: tab.columnChain) { _ in
+                DispatchQueue.main.async {
+                    withAnimation { scrollToActive(proxy: proxy, paneWidth: pw) }
+                }
+            }
             // 最新一栏的内容读完后再对齐一次（重绘可能打断上面的滚动动画）
-            .onChange(of: loader.lists[tab.columnChain.last?.path ?? ""]?.count) { _ in if previewItem == nil { proxy.scrollTo("tail", anchor: .trailing) } }
-            .onChange(of: tab.selection) { _ in if previewItem != nil { withAnimation { proxy.scrollTo("preview", anchor: .trailing) } } }
+            .onChange(of: loader.lists[tab.columnChain.last?.path ?? ""]?.count) { _ in
+                if previewItem == nil { scrollToActive(proxy: proxy, paneWidth: pw) }
+            }
+            .onChange(of: tab.selection) { _ in
+                if previewItem != nil {
+                    DispatchQueue.main.async {
+                        withAnimation { scrollToActive(proxy: proxy, paneWidth: pw) }
+                    }
+                }
+            }
         }
         }
         .background(KeyCatcher(app: app, pane: index))
         .onAppear { tab.columnLoader = loader; for c in tab.columnChain { loader.load(c, hidden: app.showHidden, sortKey: tab.sortKey, asc: tab.asc) } }
         .onChange(of: tab.version) { _ in for c in tab.columnChain { loader.load(c, hidden: app.showHidden, sortKey: tab.sortKey, asc: tab.asc) } }
+    }
+    private func scrollToActive(proxy: ScrollViewProxy, paneWidth: CGFloat) {
+        let hasPreview = previewItem != nil
+        let L = ColumnLayout(paneWidth: paneWidth, columns: columns.count, preview: hasPreview)
+        let previewFits = paneWidth >= ColumnLayout.columnWidth + 1 + L.previewWidth
+        let lastColId = "col\(max(0, columns.count - 1))"
+        if hasPreview {
+            if previewFits {
+                proxy.scrollTo("preview", anchor: .trailing)
+            } else {
+                proxy.scrollTo(lastColId, anchor: .leading)
+            }
+        } else if columns.count > 1 {
+            proxy.scrollTo("tail", anchor: .trailing)
+        } else {
+            proxy.scrollTo("col0", anchor: .leading)
+        }
     }
     /// 点按某一栏的空白：取消选中这一栏里的项目（访达行为），保留左边栏的路径。
     func deselect(in i: Int) {
@@ -348,6 +388,44 @@ struct ColumnLayout {
     var previewWidth: CGFloat { preview ? max(300, min(600, paneWidth - columnsWidth - 40)) : 0 }
     var filler: CGFloat { max(40, paneWidth - columnsWidth - previewWidth) }
     var total: CGFloat { columnsWidth + previewWidth + filler }
+}
+
+/// 确保分栏视图在内容宽度超出窗格宽度时始终在底部显示传统横向滚动条（不因触控板 overlay 模式自动隐藏，也不被内层纵向 ScrollView 抢走悬停事件）。
+struct ColumnHScrollerAnchor: NSViewRepresentable {
+    let needsScroll: Bool
+    func makeNSView(context: Context) -> AnchorView {
+        let v = AnchorView()
+        v.needsScroll = needsScroll
+        return v
+    }
+    func updateNSView(_ v: AnchorView, context: Context) {
+        v.needsScroll = needsScroll
+        v.configure()
+    }
+    final class AnchorView: NSView {
+        var needsScroll = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configure()
+            DispatchQueue.main.async { [weak self] in self?.configure() }
+        }
+        func configure() {
+            var cur: NSView? = superview
+            while let v = cur {
+                if let sv = v as? NSScrollView, sv.hasHorizontalScroller {
+                    if needsScroll {
+                        if sv.scrollerStyle != .legacy { sv.scrollerStyle = .legacy }
+                        if sv.autohidesScrollers { sv.autohidesScrollers = false }
+                    } else {
+                        if !sv.autohidesScrollers { sv.autohidesScrollers = true }
+                    }
+                    sv.tile()
+                    break
+                }
+                cur = v.superview
+            }
+        }
+    }
 }
 /// 分栏视图最右边的预览栏（访达）：缩略图在可用空间里居中、按比例缩放，下面是名称、种类、大小、修改日期。
 /// 影片 / 音频仍用不自动播放的媒体预览。

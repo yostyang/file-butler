@@ -315,6 +315,11 @@ struct SidebarView: View {
                 }
             }
             Section("个人收藏") { ForEach(app.favorites, id: \.self) { row($0, name: $0.path.hasSuffix("CloudDocs") ? "iCloud 云盘" : nil) } }
+            Section("位置") {
+                ForEach(app.volumes) { v in
+                    volumeRow(v)
+                }
+            }
             Section {
                 if app.bookmarks.isEmpty { Text("点 + 收藏当前文件夹").font(.caption).foregroundStyle(.secondary) }
                 ForEach(app.bookmarks, id: \.self) { u in
@@ -392,20 +397,47 @@ struct SidebarView: View {
                     }
                 }
             }
-            Section("位置") {
-                ForEach(app.volumes) { v in
-                    Button { app.go(v.url) } label: {
-                        HStack(spacing: 8) {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: v.url.path)).resizable().frame(width: 18, height: 18)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(v.name).lineLimit(1)
-                                Text("可用 \(fmtBytes(v.free))").font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(v.url.path)
-                }
-            }
         }.listStyle(.sidebar)
+    }
+    func volumeRow(_ v: VolumeInfo) -> some View {
+        let isCur = app.activeTab.path.standardizedFileURL.path == v.url.standardizedFileURL.path
+        return HStack(spacing: 6) {
+            Button { app.go(v.url) } label: {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: v.url.path)).resizable().frame(width: 18, height: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(v.name).lineLimit(1)
+                        Text("可用 \(fmtBytes(v.free))").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fontWeight(isCur ? .semibold : .regular)
+            .foregroundStyle(isCur ? AnyShapeStyle(accentA) : AnyShapeStyle(.primary))
+            .help(v.url.path)
+            if v.isEjectable {
+                Button { app.ejectVolume(v) } label: {
+                    Image(systemName: "eject.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("推出“\(v.name)”")
+            }
+        }
+        .onDrop(of: [.fileURL], delegate: FinderDrop(app: app, dir: v.url))
+        .contextMenu {
+            Button("打开") { app.go(v.url) }
+            Button("在新标签页中打开") { app.openInNewTab(v.url) }
+            Button("在另一栏中打开") { app.openInOtherPane(v.url) }
+            Divider()
+            Button(app.isPinned(v.url) ? "取消置顶" : "置顶到侧边栏") { app.togglePin(v.url) }
+            Button("空间分析") { app.sizeReq = SizeReq(url: v.url) }
+            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([v.url]) }
+            if v.isEjectable {
+                Divider()
+                Button("推出“\(v.name)”") { app.ejectVolume(v) }
+            }
+        }
     }
     func pinnedRow(_ p: PinnedFolder) -> some View {
         let u = p.url

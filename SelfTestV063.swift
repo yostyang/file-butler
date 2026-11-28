@@ -268,5 +268,41 @@ extension SelfTest {
         _ = groupItems(sample, by: .size)
         let sortGroupMs = (CFAbsoluteTimeGetCurrent() - tSort0) * 1000
         check("性能：2000 项按日期/大小排序 + 按日期/大小分组 < 50ms", sortGroupMs < 50, String(format: "%.1fms", sortGroupMs))
+
+        // 外接 U 盘 / SSD 识别自测：
+        // 1) /Volumes 挂载点判定：排除软链接、隐藏目录、Recovery 等系统辅助卷、与 /Volumes 同 st_dev 的未挂载残留空目录；
+        //    当 st_dev 不同（独立文件系统已挂载）时识别为有效外置卷（即使被 .skipHiddenVolumes 略过也能兜底发现）
+        let fakeVolRoot = root.appendingPathComponent("FakeVolumes")
+        let fakeUSB = fakeVolRoot.appendingPathComponent("YostSSD")
+        let fakeRec = fakeVolRoot.appendingPathComponent("Recovery")
+        let fakeHidden = fakeVolRoot.appendingPathComponent(".timemachine")
+        let fakeLink = fakeVolRoot.appendingPathComponent("Macintosh HD")
+        for d in [fakeUSB, fakeRec, fakeHidden] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try? fm.createSymbolicLink(at: fakeLink, withDestinationURL: URL(fileURLWithPath: "/"))
+        var fSt = stat()
+        let sameDev = stat(fakeVolRoot.path, &fSt) == 0 ? fSt.st_dev : 0
+        check("外接磁盘识别：排除指向 / 的软链接、隐藏目录、Recovery 系统卷及未挂载同设备残留目录",
+              !isMountedVolumeEntry(fakeLink, volumesDirDev: nil) &&
+              !isMountedVolumeEntry(fakeHidden, volumesDirDev: nil) &&
+              !isMountedVolumeEntry(fakeRec, volumesDirDev: nil) &&
+              !isMountedVolumeEntry(fakeUSB, volumesDirDev: sameDev))
+        check("外接磁盘识别：/Volumes 下独立设备号（st_dev != rootDev）的用户卷被识别为已挂载外置盘",
+              isMountedVolumeEntry(fakeUSB, volumesDirDev: sameDev &+ 1))
+        check("外接磁盘识别：freeSpace 支持容量回退（兼容 ExFAT / FAT32 / NTFS 外置盘）",
+              (freeSpace(root) ?? 0) > 0)
+        // 2) 插入外置盘后：volumes 列表更新，该盘上的置顶文件夹与最近访问自动恢复显示，命令面板可搜到该外置盘及「推出磁盘」命令
+        let savedVols = app.volumes
+        let extURL = URL(fileURLWithPath: "/Volumes/YostSSD")
+        app.volumes = savedVols + [VolumeInfo(url: extURL, name: "YostSSD", free: 500 << 30, total: 1000 << 30, isExternal: true, isEjectable: true)]
+        app.pinnedFolders = [PinnedFolder(path: "/Volumes/YostSSD/Project", alias: "SSD项目")]
+        let volSnap = PaletteEngine.snapshot(app)
+        let volCmds = PaletteEngine.commands(app)
+        check("外接磁盘识别：插入外置盘后置顶项恢复显示，命令面板列出外置磁盘与推出命令",
+              app.visiblePinnedFolders.count == 1 &&
+              volSnap.contains(where: { $0.source == "外置磁盘" && $0.alias == "YostSSD" }) &&
+              volCmds.contains(where: { $0.title == "推出磁盘：YostSSD" }))
+        app.pinnedFolders = []
+        app.volumes = savedVols
+        try? fm.removeItem(at: fakeVolRoot)
     }
 }

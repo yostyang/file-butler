@@ -89,6 +89,12 @@ struct FileButlerApp: App {
                 ForEach(app.layouts) { l in
                     Button("布局：\(l.name)（\(l.summary)）") { app.applyLayout(l) }
                 }
+                if !app.volumes.isEmpty {
+                    Divider()
+                    ForEach(app.volumes) { v in
+                        Button("磁盘：\(v.name)（可用 \(fmtBytes(v.free))）") { app.go(v.url) }
+                    }
+                }
             }
             CommandGroup(before: .toolbar) {
                 ForEach(Array(ViewMode.allCases.enumerated()), id: \.offset) { i, m in

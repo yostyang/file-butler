@@ -88,6 +88,9 @@ enum PaletteEngine {
         for l in app.layouts {
             add("布局：\(l.name)（\(l.summary)）", "layout 布局 \(l.name)", l.dual ? "rectangle.split.2x1" : "rectangle") { app.applyLayout(l) }
         }
+        for v in app.volumes where v.isEjectable {
+            add("推出磁盘：\(v.name)", "eject unmount 推出 卸载 \(v.name)", "eject.fill") { app.ejectVolume(v) }
+        }
         if !app.undoStack.isEmpty { add("撤销上一步文件操作", "undo 撤销", "arrow.uturn.backward", "⌥⌘Z") { app.undo() } }
         if !app.redoStack.isEmpty { add("重做上一步文件操作", "redo 重做", "arrow.uturn.forward", "⌥⇧⌘Z") { app.redo() } }
         add("前往：个人", "home 个人", "house", "⇧⌘H") { app.go(home) }
@@ -104,6 +107,7 @@ enum PaletteEngine {
             if seen.insert(p).inserted { out.append(FileCand(url: u.standardizedFileURL, isDir: d, source: s, alias: alias)) }
         }
         for p in app.visiblePinnedFolders { put(p.url, true, "置顶", alias: p.alias) }
+        for v in app.volumes where v.url.path != "/" { put(v.url, true, "外置磁盘", alias: v.name) }
         let panes = app.dual ? [app.active, 1 - app.active] : [app.active]
         for i in panes { for it in app.panes[i].tab.display.prefix(20000) { put(it.url, it.isFolderLike, i == app.active ? "当前文件夹" : "另一栏") } }
         for u in app.visibleRecents { put(u, true, "最近访问") }
@@ -129,6 +133,7 @@ enum PaletteEngine {
         }
         if q.isEmpty {
             for f in files.filter({ $0.source == "置顶" }).prefix(5) { out.append(fileItem(f, score: 0, app: app)) }
+            for f in files.filter({ $0.source == "外置磁盘" }).prefix(5) { out.append(fileItem(f, score: 0, app: app)) }
             for f in files.filter({ $0.source == "最近访问" }).prefix(5) { out.append(fileItem(f, score: 0, app: app)) }
             for c in commands { out.append(PaletteItem(id: "cmd:" + c.title, title: c.title, subtitle: "", symbol: c.symbol, shortcut: c.shortcut, kind: .command, score: 0) { _ in c.run() }) }
             return Array(out.prefix(limit))

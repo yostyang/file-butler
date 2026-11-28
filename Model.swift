@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import DiskArbitration
 
 struct AlertInfo: Identifiable { let id = UUID(); let title: String; let message: String; var fda = false }
 struct RenameReq: Identifiable { let id = UUID(); let url: URL }
@@ -13,7 +14,34 @@ func recentsOnMountedVolumes(_ urls: [URL], mounted: [String]) -> [URL] {
         return roots.contains("/Volumes/" + comps[1])
     }
 }
-struct VolumeInfo: Identifiable { var id: URL { url }; let url: URL; let name: String; let free: Int64; let total: Int64 }
+struct VolumeInfo: Identifiable, Equatable {
+    var id: URL { url }
+    let url: URL
+    let name: String
+    let free: Int64
+    let total: Int64
+    var isExternal: Bool = false
+    var isEjectable: Bool = false
+}
+
+/// macOS 内置系统辅助卷名称（即使出现在 /Volumes 下也不作为用户磁盘展示）
+let internalSystemVolumeNames: Set<String> = [
+    "Recovery", "Preboot", "VM", "Update", "xarts", "iSCPreboot", "Hardware",
+    "com.apple.TimeMachine.localsnapshots"
+]
+
+/// 判断 /Volumes 下的目录是否是一个已挂载的独立卷（而非指向 / 的软链接或未挂载残留空目录）
+func isMountedVolumeEntry(_ u: URL, volumesDirDev: dev_t?, excludedNames: Set<String> = internalSystemVolumeNames) -> Bool {
+    let name = u.lastPathComponent
+    if name.isEmpty || name.hasPrefix(".") || excludedNames.contains(name) { return false }
+    var st = stat()
+    guard lstat(u.path, &st) == 0 else { return false }
+    if (st.st_mode & S_IFMT) == S_IFLNK { return false }
+    guard (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+    if let rootDev = volumesDirDev, st.st_dev == rootDev { return false }
+    if u.realFileURL.path == "/" { return false }
+    return true
+}
 final class WeakView { weak var v: NSView? }
 
 /// v0.7 置顶文件夹：固定在侧边栏顶部（高于「个人收藏」），支持自定义显示名与排序；外置盘未装载时自动隐藏但保留记录。
@@ -111,6 +139,14 @@ final class AppState: ObservableObject {
     var ownClip: (Int, [URL])?
     let favorites: [URL]
     let fm = FileManager.default
+    private let volumesWatcher = FolderWatcher()
+    private var volumeRefreshGen = 0
+    private var daSession: DASession?
+
+    deinit {
+        volumesWatcher.stop()
+        if let s = daSession { DASessionSetDispatchQueue(s, nil) }
+    }
 
     init() {
         let fm = FileManager.default
@@ -142,7 +178,31 @@ final class AppState: ObservableObject {
         refreshVolumes()
         let nc = NSWorkspace.shared.notificationCenter
         for n in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
-            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.refreshVolumes() }
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.scheduleVolumeRefresh() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshVolumes()
+        }
+        // 同时用 FSEvents 监听 /Volumes + DiskArbitration 监听底层磁盘挂载/卸载/卷路径变更：
+        // 兼容慢速 fsck 后挂载的 U 盘/移动固态、第三方 NTFS 驱动（Tuxera / Paragon / macFUSE / Mounty）及 DiskArbitration 挂载
+        volumesWatcher.roots = { ["/Volumes"] }
+        volumesWatcher.onChange = { [weak self] in self?.scheduleVolumeRefresh() }
+        volumesWatcher.start(path: "/Volumes")
+        if let session = DASessionCreate(kCFAllocatorDefault) {
+            daSession = session
+            DASessionSetDispatchQueue(session, DispatchQueue.main)
+            let ctx = Unmanaged.passUnretained(self).toOpaque()
+            let diskCb: DADiskAppearedCallback = { _, info in
+                guard let info = info else { return }
+                Unmanaged<AppState>.fromOpaque(info).takeUnretainedValue().scheduleVolumeRefresh()
+            }
+            let descCb: DADiskDescriptionChangedCallback = { _, _, info in
+                guard let info = info else { return }
+                Unmanaged<AppState>.fromOpaque(info).takeUnretainedValue().scheduleVolumeRefresh()
+            }
+            DARegisterDiskAppearedCallback(session, nil, diskCb, ctx)
+            DARegisterDiskDisappearedCallback(session, nil, diskCb, ctx)
+            DARegisterDiskDescriptionChangedCallback(session, nil, nil, descCb, ctx)
         }
         palette.app = self
     }
@@ -416,12 +476,111 @@ final class AppState: ObservableObject {
     }
     private func persistSearches() { Settings.savedSearches = savedSearches }
     func runSaved(_ s: SavedSearch) { activeTab.applySaved(s); focusActiveTable() }
+    /// U 盘 / 移动固态挂载时，先在 /Volumes 下创建挂载点目录，几百毫秒至数秒后（如 ExFAT fsck）文件系统才完成挂载；
+    /// 立即刷新一次，并在 0.35s、1.0s、2.5s 各补刷一次（带代数合并，空闲时零轮询）。
+    func scheduleVolumeRefresh() {
+        refreshVolumes()
+        volumeRefreshGen += 1
+        let gen = volumeRefreshGen
+        for delay in [0.35, 1.0, 2.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.volumeRefreshGen == gen else { return }
+                self.refreshVolumes()
+            }
+        }
+    }
     func refreshVolumes() {
-        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]
-        let urls = fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
-        volumes = urls.compactMap { u in
-            let v = try? u.resourceValues(forKeys: Set(keys))
-            return VolumeInfo(url: u, name: v?.volumeLocalizedName ?? u.lastPathComponent, free: v?.volumeAvailableCapacityForImportantUsage ?? 0, total: Int64(v?.volumeTotalCapacity ?? 0))
+        let keys: [URLResourceKey] = [
+            .volumeLocalizedNameKey, .volumeNameKey,
+            .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey,
+            .volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsInternalKey, .volumeIsRootFileSystemKey
+        ]
+        var seen = Set<String>()
+        var candidates: [URL] = []
+        func addCandidate(_ raw: URL) {
+            let u = raw.standardizedFileURL
+            let p = u.path
+            if internalSystemVolumeNames.contains(u.lastPathComponent) && p.hasPrefix("/Volumes/") { return }
+            if seen.insert(p).inserted { candidates.append(u) }
+        }
+        for u in (fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []) {
+            addCandidate(u)
+        }
+        // 补充扫描 /Volumes：防止 Windows 格式化的 U 盘/SSD 因根目录带 UF_HIDDEN 标志或第三方 NTFS/FUSE 挂载被 .skipHiddenVolumes 漏掉
+        var volSt = stat()
+        let rootDev: dev_t? = stat("/Volumes", &volSt) == 0 ? volSt.st_dev : nil
+        if let entries = try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Volumes"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for u in entries where isMountedVolumeEntry(u, volumesDirDev: rootDev) {
+                addCandidate(u)
+            }
+        }
+        let keySet = Set(keys)
+        let newVolumes: [VolumeInfo] = candidates.compactMap { raw in
+            var u = raw
+            u.removeAllCachedResourceValues()
+            let v = try? u.resourceValues(forKeys: keySet)
+            let fsAttr = try? fm.attributesOfFileSystem(forPath: u.path)
+            let impFree = v?.volumeAvailableCapacityForImportantUsage ?? 0
+            let stdFree = Int64(v?.volumeAvailableCapacity ?? 0)
+            let attrFree = (fsAttr?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
+            let free = impFree > 0 ? impFree : (stdFree > 0 ? stdFree : attrFree)
+            let stdTotal = Int64(v?.volumeTotalCapacity ?? 0)
+            let attrTotal = (fsAttr?[.systemSize] as? NSNumber)?.int64Value ?? 0
+            let total = stdTotal > 0 ? stdTotal : attrTotal
+            let isRoot = u.path == "/" || (v?.volumeIsRootFileSystem == true)
+            let isUnderVolumes = u.path.hasPrefix("/Volumes/")
+            let isExt = !isRoot && (isUnderVolumes || v?.volumeIsRemovable == true || v?.volumeIsEjectable == true || v?.volumeIsInternal == false)
+            let isEject = !isRoot && (isUnderVolumes || v?.volumeIsRemovable == true || v?.volumeIsEjectable == true)
+            let name = v?.volumeLocalizedName ?? v?.volumeName ?? (isRoot ? rootVolumeName : u.lastPathComponent)
+            return VolumeInfo(url: u, name: name, free: free, total: total, isExternal: isExt, isEjectable: isEject)
+        }
+        let oldPaths = Set(volumes.map { $0.url.path })
+        let newPaths = Set(newVolumes.map { $0.url.path })
+        if newVolumes != volumes {
+            volumes = newVolumes
+        }
+        if oldPaths != newPaths {
+            resetDisplayNames()
+            for p in oldPaths.symmetricDifference(newPaths) {
+                ThumbCache.icons.removeObject(forKey: p as NSString)
+            }
+            for pn in panes {
+                for t in pn.tabs {
+                    t.pruneMissing()
+                    if t.path.path == "/Volumes" || oldPaths.symmetricDifference(newPaths).contains(where: { t.path.path == $0 || t.path.path.hasPrefix($0 + "/") }) {
+                        t.reload()
+                    }
+                }
+            }
+        }
+    }
+    func isCurrentVolume(_ v: VolumeInfo) -> Bool {
+        let p = activeTab.path.standardizedFileURL.path
+        let vp = v.url.standardizedFileURL.path
+        if vp == "/" { return !p.hasPrefix("/Volumes/") }
+        return p == vp || p.hasPrefix(vp + "/")
+    }
+    func ejectVolume(_ v: VolumeInfo) {
+        guard v.isEjectable else { NSSound.beep(); return }
+        let vp = v.url.standardizedFileURL.path
+        let home = fm.homeDirectoryForCurrentUser
+        // 推出前先把正在浏览该磁盘的标签页切回个人目录，释放本进程对该卷的 FSEvents 监听，避免系统报「磁盘正在使用中」
+        for pn in panes {
+            for t in pn.tabs {
+                if t.path.path == vp || t.path.path.hasPrefix(vp + "/") {
+                    t.navigate(home)
+                } else if t.columnChain.contains(where: { $0.path == vp || $0.path.hasPrefix(vp + "/") }) {
+                    t.columnChain.removeAll { $0.path == vp || $0.path.hasPrefix(vp + "/") }
+                }
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try NSWorkspace.shared.unmountAndEjectDevice(at: v.url)
+                DispatchQueue.main.async { self?.scheduleVolumeRefresh() }
+            } catch {
+                DispatchQueue.main.async { self?.showError("无法推出“\(v.name)”", error.localizedDescription) }
+            }
         }
     }
     func showError(_ title: String, _ msg: String, fda: Bool = false) { alert = AlertInfo(title: title, message: msg, fda: fda) }

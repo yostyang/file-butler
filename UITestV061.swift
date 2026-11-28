@@ -273,6 +273,10 @@ extension UITestRunner {
         let colsN = 1 + levels.count
         check("分栏视图：8 栏时内容宽度 ≥ 8 × 231，每栏不被压缩", docW >= CGFloat(colsN) * 231, "内容 \(Int(docW))，可见 \(Int(visW))")
         check("分栏视图：有横向滚动条，并自动滚到最新一栏", (sv?.hasHorizontalScroller ?? false) && docW > visW && maxX >= CGFloat(colsN) * 231 - 2, "可见右边缘 \(Int(maxX))，最新一栏右边缘 \(colsN * 231)，内容 \(Int(docW))")
+        let hsRect = sv?.horizontalScroller.map { $0.convert($0.bounds, to: nil) } ?? .zero
+        check("分栏视图：底部横向滚动条可见且在底部状态栏上方（不被状态栏遮挡）",
+              sv?.horizontalScroller?.isHidden == false && hsRect.height >= 14 && hsRect.minY >= 24,
+              "hsRect=\(hsRect) hidden=\(String(describing: sv?.horizontalScroller?.isHidden))")
         let colWidths = RightClick.markers.allObjects.filter { $0.window === win && $0.tab === tT && $0.bg && !$0.isHiddenOrHasHiddenAncestor }.map { Int($0.frame.width.rounded()) }
         check("分栏视图：每一栏都是 230 点宽", colWidths.filter { $0 == 230 }.count >= colsN, "\(colWidths)")
         shot("ui-column-deep")
