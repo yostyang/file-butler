@@ -155,7 +155,7 @@ enum ImageBatch {
     }
 
     /// 先规划每一张的目标名字。exists / resolve 可注入（测试和冲突对话框都走这里）。
-    static func plan(_ urls: [URL], options: ImageBatchOptions, exists: (String) -> Bool, resolve: (String) -> (Conflict, Bool)) -> ImagePlan {
+    static func plan(_ urls: [URL], options: ImageBatchOptions, exists: @escaping (String) -> Bool, resolve: (String) -> (Conflict, Bool)) -> ImagePlan {
         var plan = ImagePlan()
         var reserved = Set<String>()
         var sticky: Conflict?
@@ -289,7 +289,7 @@ enum ImageBatch {
     }
 
     /// 会弹出冲突对话框的张数（原地覆盖和本批自动改名的不算）。给「应用到全部」用。
-    static func conflictCount(_ urls: [URL], options: ImageBatchOptions, exists: (String) -> Bool) -> Int {
+    static func conflictCount(_ urls: [URL], options: ImageBatchOptions, exists: @escaping (String) -> Bool) -> Int {
         var reserved = Set<String>()
         var n = 0
         func taken(_ u: URL) -> Bool { reserved.contains(u.standardizedFileURL.path) || exists(u.path) }
