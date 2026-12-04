@@ -190,7 +190,13 @@ func freeSpace(_ u: URL) -> Int64? {
 }
 
 struct FBError: LocalizedError { let msg: String; init(_ m: String) { msg = m }; var errorDescription: String? { msg } }
-indirect enum UndoOp { case rename(URL, URL), moved([(URL, URL)]), trashed([(URL, URL)]), created([URL]), group([UndoOp]), renamedBatch([(URL, URL)]) }
+indirect enum UndoOp {
+    case rename(URL, URL), moved([(URL, URL)]), trashed([(URL, URL)]), created([URL]), group([UndoOp]), renamedBatch([(URL, URL)])
+    /// 文件内容从第一份数据改成第二份。撤销写回第一份，重做再写成第二份。用于 Markdown 编辑这种小文本。
+    case rewritten(URL, Data, Data)
+    /// 这个路径上的文件被换过；另一份内容在废纸篓。撤销和重做都是把路径上的文件和废纸篓里的那份对调。
+    case replacedFile(URL, URL)
+}
 
 // MARK: - Pure file operations (also used by --selftest)
 enum FileOps {
@@ -300,6 +306,19 @@ enum FileOps {
                 if let r = r as URL? { pairs.append((u, r)); out.append(r) }
             }
             return (.trashed(pairs), out)
+        case .rewritten(let url, let from, let to):
+            try from.write(to: url, options: .atomic)
+            return (.rewritten(url, to, from), [])
+        case .replacedFile(let url, let other):
+            var holder: NSURL?
+            try fm.trashItem(at: url, resultingItemURL: &holder)
+            do { try fm.moveItem(at: other, to: url) }
+            catch {
+                if let h = holder as URL? { try? fm.moveItem(at: h, to: url) }
+                throw error
+            }
+            guard let now = holder as URL? else { throw FBError("无法撤销替换。") }
+            return (.replacedFile(url, now), [now])
         }
     }
     /// Returns the Trash locations of anything the undo moved to the Trash.

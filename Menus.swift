@@ -108,6 +108,10 @@ func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: UR
         .item("在访达中显示", sym("magnifyingglass"), false, true) { NSWorkspace.shared.activateFileViewerSelecting(urls) },
         .item("加入文件架", sym("tray.and.arrow.down"), false, true) { app.addToShelf(urls) },
     ]
+    let images = urls.filter(isImageFile)
+    if !images.isEmpty {
+        extra.append(.item(imageBatchTitle(images.count), sym("photo.on.rectangle"), false, true) { app.active = pane; app.beginImageBatch(images) })
+    }
     if urls.count >= 1 { extra.append(.item("用所选项目新建文件夹", sym("folder.badge.plus"), false, true) { app.active = pane; app.newFolderWithItems(urls) }) }
     if app.dual {
         extra.append(.item("拷贝到另一栏", sym("arrow.right.doc.on.clipboard"), false, true) { app.transfer(urls, to: other, mode: .copy) })
