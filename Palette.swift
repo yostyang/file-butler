@@ -72,7 +72,7 @@ enum PaletteEngine {
             add(sel.count == 1 ? "批量重命名…" : "批量重命名 \(sel.count) 个项目…", "rename batch 重命名 改名", "character.cursor.ibeam") { app.beginBatchRename(sel) }
             let images = sel.filter(isImageFile)
             if !images.isEmpty {
-                add(imageBatchTitle(images.count), "process image batch convert resize flip photo 图片 处理 转换 缩放 翻转 格式", "photo.on.rectangle") { app.beginImageBatch(images) }
+                add(imageBatchTitle(images.count), "process image batch convert resize flip photo 处理图片 图片处理 转换 缩放 翻转 格式", "photo.on.rectangle") { app.beginImageBatch(images) }
             }
             add(sel.count == 1 ? "加入文件架" : "把 \(sel.count) 个项目加入文件架", "shelf add 文件架", "tray.and.arrow.down") { app.addToShelf(sel) }
             add("在访达中显示", "reveal finder 访达", "magnifyingglass") { NSWorkspace.shared.activateFileViewerSelecting(sel) }

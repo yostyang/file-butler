@@ -231,7 +231,7 @@ extension SelfTest {
         let ranked = PaletteEngine.rank("process image", commands: PaletteEngine.commands(app), files: [], app: app)
         check("命令面板：英文 process image 能找到处理图片", ranked.contains { $0.title == imageBatchTitle(1) }, ranked.prefix(3).map { $0.title }.joined(separator: " | "))
         let rankedZh = PaletteEngine.rank("处理图片", commands: PaletteEngine.commands(app), files: [], app: app)
-        check("命令面板：中文「处理图片」能找到同一条命令", rankedZh.contains { $0.title == imageBatchTitle(1) })
+        check("命令面板：中文「处理图片」能找到同一条命令", rankedZh.contains { $0.title == imageBatchTitle(1) }, rankedZh.prefix(3).map { $0.title }.joined(separator: " | "))
         tab.selection = [note]
         check("命令面板：没选中图片时不列出处理图片", !PaletteEngine.commands(app).contains { $0.title == imageBatchTitle(1) || $0.title == imageBatchTitle(2) })
     }
