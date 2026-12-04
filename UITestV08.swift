@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 extension UITestRunner {
     func findView(_ id: String) -> NSView? {
         func walk(_ v: NSView) -> NSView? {
-            if v.accessibilityIdentifier == id { return v }
+            if v.accessibilityIdentifier() == id { return v }
             for s in v.subviews { if let f = walk(s) { return f } }
             return nil
         }
