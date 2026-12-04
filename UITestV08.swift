@@ -135,7 +135,11 @@ extension UITestRunner {
                   "\(ms)ms \(titles.suffix(4).joined(separator: " | ")) keep=\(keep?.state == .on)")
             if let format = findView("ib-format") as? NSPopUpButton { format.selectItem(at: 1); format.sendAction(format.action, to: format.target) }
             if let resize = findView("ib-resize") as? NSPopUpButton { resize.selectItem(at: 1); resize.sendAction(resize.action, to: resize.target) }
-            if let field = findView("ib-percent") as? NSTextField { field.stringValue = "50" }
+            // 选「按百分比」时空字段会先判为无效。必须像打字一样写入，controlTextDidChange 才会重新校验并点亮「处理」。
+            let typed = await typeSheetField(findView("ib-percent") as? NSTextField, "50")
+            let hint = (findView("ib-hint") as? NSTextField)?.stringValue ?? ""
+            let ready = (findView("ib-ok") as? NSButton)?.isEnabled == true && !hint.contains("1 到 800")
+            check("图片处理：像打字一样填入 50 后可以处理", typed && ready, "typed=\(typed) hint=\(hint)")
             await shotPanel("ui-v08-image-light", .aqua)
             await shotPanel("ui-v08-image-dark", .darkAqua)
             appearance(.aqua)
@@ -162,6 +166,17 @@ extension UITestRunner {
         await settle(0.3)
     }
 
+    /// 在表单的文本框里打字。直接改 stringValue 不会走 controlTextDidChange，校验不会更新。
+    @discardableResult func typeSheetField(_ field: NSTextField?, _ text: String) async -> Bool {
+        guard let field, field.window != nil else { return false }
+        // selectText 和点进输入框一样：装上字段编辑器并成为第一响应者，随后 insertText 才会通知 delegate。
+        field.selectText(nil)
+        await settle(0.15)
+        guard let editor = field.currentEditor() as? NSTextView else { return false }
+        let all = NSRange(location: 0, length: (editor.string as NSString).length)
+        editor.insertText(text, replacementRange: all)
+        return field.stringValue == text
+    }
     func shotPanel(_ name: String, _ appearanceName: NSAppearance.Name) async {
         guard let sh = win.attachedSheet, let v = sh.contentView else { return }
         let ap = NSAppearance(named: appearanceName)
@@ -170,6 +185,22 @@ extension UITestRunner {
         appearance(appearanceName)
         await settle(0.35)
         v.layoutSubtreeIfNeeded()
+        // 内容视图本身不铺底色，直接截它会得到透明底。垫一层窗口背景色，cacheDisplay 才会带上不透明的面板。
+        let bg = SheetBackdrop(frame: v.bounds)
+        bg.appearance = ap
+        bg.autoresizingMask = [.width, .height]
+        v.addSubview(bg, positioned: .below, relativeTo: v.subviews.first)
+        defer { bg.removeFromSuperview() }
+        sh.displayIfNeeded()
         shot(name, view: v)
+    }
+}
+
+/// 截图用的不透明底。只在测试里垫到表单内容后面，不改变正式界面。
+final class SheetBackdrop: NSView {
+    override var isOpaque: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.fill()
     }
 }
