@@ -164,7 +164,7 @@ extension SelfTest {
         let oriented = ImageBatch.apply([orient], options: upright, resolve: { _ in (.stop, false) })
         let uprightURL = dir.appendingPathComponent("orient.png")
         check("批量图片：按方向摆正（40×20、方向 6 → 20×40），原 JPEG 还在",
-              ImageBatch.dimensions(orient) == (20, 40) && ImageBatch.dimensions(uprightURL) == (20, 40) && fm.fileExists(atPath: orient.path) && oriented.errs.isEmpty,
+              ImageBatch.dimensions(orient).map { $0 == 20 && $1 == 40 } == true && ImageBatch.dimensions(uprightURL).map { $0 == 20 && $1 == 40 } == true && fm.fileExists(atPath: orient.path) && oriented.errs.isEmpty,
               "src=\(ImageBatch.dimensions(orient).map { "\($0)x\($1)" } ?? "nil") out=\(ImageBatch.dimensions(uprightURL).map { "\($0)x\($1)" } ?? "nil") \(oriented.errs.joined())")
         if let op = oriented.undo { trash += (try? FileOps.undo(op)) ?? [] }
 
@@ -210,11 +210,11 @@ extension SelfTest {
         var replace = ImageBatchOptions(); replace.keepOriginals = false; replace.resize = .percent(50)
         let replaced = ImageBatch.apply([square], options: replace, resolve: { _ in (.stop, false) })
         check("批量图片：取消保留原件才会改原文件（40×20 → 20×10）",
-              replaced.created.isEmpty && replaced.replaced.count == 1 && ImageBatch.dimensions(square) == (20, 10),
+              replaced.created.isEmpty && replaced.replaced.count == 1 && ImageBatch.dimensions(square).map { $0 == 20 && $1 == 10 } == true,
               "replaced=\(replaced.replaced.count) \(ImageBatch.dimensions(square).map { "\($0)x\($1)" } ?? "nil") \(replaced.errs.joined())")
         if let op = replaced.undo, let inv = try? FileOps.undoWithInverse(op) {
             trash += inv.trashed
-            check("批量图片：撤销覆盖后原图像素文件回来", (try? Data(contentsOf: square)) == originalSquare && ImageBatch.dimensions(square) == (40, 20))
+            check("批量图片：撤销覆盖后原图像素文件回来", (try? Data(contentsOf: square)) == originalSquare && ImageBatch.dimensions(square).map { $0 == 40 && $1 == 20 } == true)
         } else { check("批量图片：撤销覆盖后原图像素文件回来", false) }
 
         let app = AppState()

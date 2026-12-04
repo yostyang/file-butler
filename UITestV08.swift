@@ -145,7 +145,7 @@ extension UITestRunner {
             let pngURL = D.appendingPathComponent("red.png")
             ms = await waitUntil(8) { self.idle() && self.exists(jpeg) }
             check("图片处理：生成 red.jpg，原 PNG 保持原样",
-                  exists(jpeg) && exists(pngURL) && (try? Data(contentsOf: pngURL)) == original && ImageBatch.dimensions(jpeg) == (20, 10),
+                  exists(jpeg) && exists(pngURL) && (try? Data(contentsOf: pngURL)) == original && ImageBatch.dimensions(jpeg).map { $0 == 20 && $1 == 10 } == true,
                   "\(ms)ms \(ImageBatch.dimensions(jpeg).map { "\($0)x\($1)" } ?? "nil")")
             app.undo()
             ms = await waitUntil(8) { self.idle() && !self.exists(jpeg) && self.exists(pngURL) }
