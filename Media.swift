@@ -106,7 +106,11 @@ struct PreviewSurface: View {
     }
     var body: some View {
         // 不要在外层包 Group().id(...)：那会重挂整个预览栏，HSplitView 容易把预览栏收成 minWidth 240（基准图是 270）。
-        if isAVMedia(url) { MediaPreview(url: url).id("\(url.path)|\(stamp)") } else { QLView(url: url, stamp: stamp) }
+        // 代码 / 配置和 Markdown 用预览栏自己的视图；图片和其余文件仍走快速查看。
+        if isAVMedia(url) { MediaPreview(url: url).id("\(url.path)|\(stamp)") }
+        else if MarkdownDoc.isMarkdown(url) { MarkdownPane(url: url, stamp: stamp).id(url.path) }
+        else if !isImageFile(url), let lang = SyntaxHighlight.language(for: url) { CodePane(url: url, language: lang, stamp: stamp).id(url.path) }
+        else { QLView(url: url, stamp: stamp) }
     }
 }
 
@@ -253,6 +257,9 @@ struct FinderInfoView: View {
             Spacer()
             if isImageFile(item.url) || isVideo(item.url) {
                 action("向左旋转", "rotate.left") { rotate() }
+            }
+            if isImageFile(item.url) {
+                action(FBString.t("处理图片", "Process"), "slider.horizontal.3") { app.beginImageBatch([item.url]) }
             }
             if isVideo(item.url) || (isAVMedia(item.url) && !isVideo(item.url)) {
                 action("修剪", "timeline.selection") { trim() }

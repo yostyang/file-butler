@@ -121,6 +121,9 @@ final class AppState: ObservableObject {
     let shelf = ShelfModel()
     /// 最近一次批量重命名的结果（测试用）
     var lastBatchRename: [(URL, URL)] = []
+    /// v0.8 图片处理表单。不是 @Published：打开 / 关闭不让整个窗口重绘。
+    var imagePanel: ImageBatchPanel?
+    var lastImageBatch: ImageBatchOutcome?
     /// 进度文字单独放在一个对象里：只刷新状态栏，不让整个窗口每 150ms 重绘一次
     let status = OpStatus()
     var busyText: String? { get { status.text } set { if status.text != newValue { status.text = newValue } } }
@@ -880,7 +883,7 @@ final class AppState: ObservableObject {
         case .moved(let pairs), .renamedBatch(let pairs), .trashed(let pairs): shelf.relocate(pairs.map { ($0.1, $0.0) })
         case .rename(let a, let b): shelf.relocate([(b, a)])
         case .group(let ops): ops.reversed().forEach(shelfFollowUndo)
-        case .created: break
+        case .created, .rewritten, .replacedFile: break
         }
     }
     // MARK: v0.6 批量重命名
@@ -920,6 +923,51 @@ final class AppState: ObservableObject {
         guard !urls.isEmpty else { NSSound.beep(); return }
         palette.close(refocus: false)
         batchRename = BatchRenameModel(urls: urls)
+    }
+    // MARK: v0.8 批量图片
+    func beginImageBatch(_ urls: [URL]) {
+        let images = urls.filter(isImageFile)
+        guard !images.isEmpty else { NSSound.beep(); return }
+        palette.close(refocus: false)
+        let host = responders[active].v?.window ?? testWindow ?? NSApp?.mainWindow
+        imagePanel?.close()
+        imagePanel = nil
+        guard let host else { return }
+        let p = ImageBatchPanel(urls: images, app: self)
+        imagePanel = p
+        p.present(on: host)
+    }
+    func closeImageBatch() {
+        let p = imagePanel
+        imagePanel = nil
+        p?.close()
+        DispatchQueue.main.async { self.focusActiveTable() }
+    }
+    /// 在后台处理。默认另存新文件；同名冲突走原来的对话框；整批作为一步放进撤销。
+    func applyImageBatch(_ urls: [URL], _ options: ImageBatchOptions) {
+        guard !urls.isEmpty, ImageBatch.validate(options) == nil else { NSSound.beep(); return }
+        let p = beginOp(FBString.t("处理图片", "Process Images"), count: urls.count, kind: .other, first: urls[0].lastPathComponent)
+        let dirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+        opQueue.async { [weak self] in
+            let outcome = ImageBatch.apply(urls, options: options, progress: p, resolve: { name in
+                self?.askConflict(name, move: false, multi: p.conflictsLeft > 1) ?? (.stop, false)
+            })
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.endOp(p)
+                self.lastImageBatch = outcome
+                if let op = outcome.undo { self.recordUndo(op) }
+                let landed = Set((outcome.created + outcome.replaced.map { $0.0 }).map { $0.standardizedFileURL })
+                for pane in self.panes {
+                    for t in pane.tabs where dirs.contains(where: { $0.standardizedFileURL.path == t.path.standardizedFileURL.path }) && !landed.isEmpty {
+                        t.selection = landed
+                    }
+                }
+                self.reload(dirs: dirs)
+                ThumbCache.purgeImages()
+                if !outcome.errs.isEmpty { self.showError(FBString.t("部分图片没有处理完", "Some images were not processed"), outcome.errs.joined(separator: "\n")) }
+            }
+        }
     }
     /// 在后台按预览执行改名（界面不卡）；成功后整批作为一步放进撤销（⌘Z 一次改回）
     func applyBatchRename(_ rows: [RenameRow], done: ((Bool) -> Void)? = nil) {
