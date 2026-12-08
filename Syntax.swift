@@ -421,6 +421,10 @@ enum MarkdownDoc {
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.06)
         })
+        // 系统 Markdown 只在 presentationIntent 里标出「这是标题 / 这是下一段」，字符里往往没有换行。
+        // NSTextView 只认换行符，所以标题和正文会贴在同一行。块一变就补一个换行。
+        var previousBlock: String?
+        var closingAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor, .paragraphStyle: body]
         for run in parsed.runs {
             let piece = String(parsed[run.range].characters)
             if piece.isEmpty { continue }
@@ -432,6 +436,11 @@ enum MarkdownDoc {
             var para = body
             var background: NSColor?
             if let intent = run.presentationIntent {
+                let block = markdownBlockKey(intent)
+                if let previousBlock, block != previousBlock, out.length > 0, !out.string.hasSuffix("\n"), !piece.hasPrefix("\n") {
+                    out.append(NSAttributedString(string: "\n", attributes: closingAttrs))
+                }
+                previousBlock = block
                 for comp in intent.components {
                     if case .header(let level) = comp.kind {
                         size = level <= 1 ? 22 : (level == 2 ? 18 : 16)
@@ -461,6 +470,7 @@ enum MarkdownDoc {
             var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: para]
             if let background { attrs[.backgroundColor] = background }
             if run.link != nil { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            closingAttrs = [.font: font, .foregroundColor: color, .paragraphStyle: para]
             out.append(NSAttributedString(string: piece, attributes: attrs))
         }
         if out.length == 0 {
@@ -468,4 +478,24 @@ enum MarkdownDoc {
         }
         return out
     }
+}
+
+/// 同一段里的多次运行（普通字、粗体）块标记相同；标题和下一段不同，用来决定要不要换行。
+private func markdownBlockKey(_ intent: PresentationIntent) -> String {
+    intent.components.map { comp -> String in
+        let kind = comp.kind
+        if case .header(let level) = kind { return "h\(level)" }
+        if case .paragraph = kind { return "p" }
+        if case .codeBlock = kind { return "pre" }
+        if case .blockQuote = kind { return "q" }
+        if case .listItem(let n) = kind { return "li\(n)" }
+        if case .orderedList = kind { return "ol" }
+        if case .unorderedList = kind { return "ul" }
+        if case .thematicBreak = kind { return "hr" }
+        if case .table = kind { return "table" }
+        if case .tableHeaderRow = kind { return "thead" }
+        if case .tableRow(let i) = kind { return "tr\(i)" }
+        if case .tableCell(let i) = kind { return "td\(i)" }
+        return "x"
+    }.joined(separator: "/")
 }

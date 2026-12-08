@@ -84,6 +84,11 @@ extension SelfTest {
         check("Markdown：标题比正文大，不再显示 #",
               md.string.contains("标题") && !md.string.contains("# 标题") && (head?.pointSize ?? 0) > (body?.pointSize ?? 100),
               "head=\(head?.pointSize ?? -1) body=\(body?.pointSize ?? -1)")
+        let mdText = md.string as NSString
+        let headAt = mdText.range(of: "标题"), bodyAt = mdText.range(of: "正文")
+        let between = (headAt.location != NSNotFound && bodyAt.location > NSMaxRange(headAt))
+            ? mdText.substring(with: NSRange(location: NSMaxRange(headAt), length: bodyAt.location - NSMaxRange(headAt))) : ""
+        check("Markdown：一级标题和后面的段落分成两行", between.contains("\n"), between.replacingOccurrences(of: "\n", with: "\\n"))
         check("Markdown：粗体和代码用不同的字体",
               bold != nil && NSFontManager.shared.traits(of: bold!).contains(.boldFontMask) && code?.isFixedPitch == true,
               "bold=\(bold?.fontName ?? "nil") code=\(code?.fontName ?? "nil")")
