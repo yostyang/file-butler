@@ -33,7 +33,9 @@ echo "== 4/4 截图对比 =="
 GOLD=Tests/golden
 if [ "${1:-}" = "--approve" ]; then
   mkdir -p $GOLD; rm -f $GOLD/*.png
-  cp $OUT/pb-*.png $OUT/pane-list.png $OUT/pane-column.png $OUT/video-preview.png $OUT/list-view.png $OUT/dark-pane-list.png $OUT/dark-pane-icon.png $OUT/light-pane-icon.png $GOLD/
+  cp $OUT/pb-*.png $OUT/pane-list.png $OUT/pane-column.png $OUT/video-preview.png $OUT/list-view.png $OUT/dark-pane-list.png $OUT/dark-pane-icon.png $OUT/light-pane-icon.png \
+    $OUT/ui-v08-syntax-light.png $OUT/ui-v08-syntax-dark.png $OUT/ui-v08-markdown-light.png $OUT/ui-v08-markdown-dark.png \
+    $OUT/ui-v08-markdown-edit-light.png $OUT/ui-v08-markdown-edit-dark.png $OUT/ui-v08-image-light.png $OUT/ui-v08-image-dark.png $GOLD/
   echo "已把本次截图设为基准图：$(ls $GOLD | wc -l | tr -d ' ') 张"
 else
   "$APP" --compare "$PWD/$GOLD" "$PWD/$OUT" | tee build-test/compare.log | grep -E "FAIL|对比结果"

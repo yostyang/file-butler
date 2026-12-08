@@ -51,6 +51,7 @@ struct FileButlerApp: App {
                 Button("快速查看") { app.activeController.quickLook() }.keyboardShortcut("y")
                 Button("重命名…") { app.activeController.renameSelection() }
                 Button("批量重命名…") { app.beginBatchRename(app.activeTab.selectedURLs) }
+                Button(FBString.t("处理图片…", "Process Images…")) { app.beginImageBatch(app.activeTab.selectedURLs) }
                 Button("复制") { app.duplicate(app.activeTab.selectedURLs) }
                 Button("制作替身") { app.makeAlias(app.activeTab.selectedURLs) }.keyboardShortcut("a", modifiers: [.command, .control])
                 Button("压缩") { app.zip(app.activeTab.selectedURLs) }
