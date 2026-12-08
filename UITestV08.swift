@@ -53,6 +53,12 @@ extension UITestRunner {
         mkfile(D.appendingPathComponent("greet.swift"), code)
         mkfile(D.appendingPathComponent("笔记.md"), "# 标题\n\n这是一段正文。\n")
         png(D.appendingPathComponent("red.png"), 40, 20)
+        // 和 TestEnv.makeFixture 一样钉在 2026-01-01。否则预览信息里的创建/修改时间是当前时钟，
+        // 批准基准图和随后对比差一分钟就会让语法/Markdown 截图失败。
+        let fixed = Date(timeIntervalSince1970: 1767225600)
+        for u in [D, D.appendingPathComponent("greet.swift"), D.appendingPathComponent("笔记.md"), D.appendingPathComponent("red.png")] {
+            try? fm.setAttributes([.creationDate: fixed, .modificationDate: fixed], ofItemAtPath: u.path)
+        }
         let original = (try? Data(contentsOf: D.appendingPathComponent("red.png"))) ?? Data()
         appearance(.aqua)
         app.dual = false
