@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Quartz
+import QuickLookThumbnailing
 
 final class FBTableView: NSTableView {
     weak var coord: FileTable.Coordinator?
@@ -65,6 +66,19 @@ final class DrawCell: NSTableCellView {
     let tagCell: NSTextFieldCell = { let c = NSTextFieldCell(textCell: ""); c.isBordered = false; c.drawsBackground = false; c.isEditable = false; return c }()
     var text = "" { didSet { if text != oldValue { tcell.stringValue = text; needsDisplay = true; setAccessibilityLabel(text) } } }
     var icon: NSImage? { didSet { if icon !== oldValue { needsDisplay = true } } }
+    var isThumb = false
+    var thumbURL: URL?
+    var thumbReq: QLThumbnailGenerator.Request?
+    func cancelThumb() {
+        if let r = thumbReq { QLThumbnailGenerator.shared.cancel(r); thumbReq = nil }
+        thumbURL = nil
+    }
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        cancelThumb()
+        isThumb = false
+    }
+    deinit { cancelThumb() }
     var tags = NSAttributedString() { didSet { if tags != oldValue { tagCell.attributedStringValue = tags; needsDisplay = true } } }
     var secondary = false { didSet { tcell.textColor = secondary ? .secondaryLabelColor : .labelColor } }
     var mono = false { didSet { tcell.font = mono ? .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) : .systemFont(ofSize: NSFont.systemFontSize) } }
@@ -82,7 +96,18 @@ final class DrawCell: NSTableCellView {
     }
     override func draw(_ dirtyRect: NSRect) {
         if let ic = icon {
-            ic.draw(in: NSRect(x: 2, y: floor((bounds.height - 16) / 2), width: 16, height: 16), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            let box = NSRect(x: 2, y: floor((bounds.height - 16) / 2), width: 16, height: 16)
+            if isThumb, ic.size.width > 0, ic.size.height > 0 {
+                let s = min(box.width / ic.size.width, box.height / ic.size.height)
+                let w = max(2, floor(ic.size.width * s)), h = max(2, floor(ic.size.height * s))
+                let dst = NSRect(x: box.minX + floor((box.width - w) / 2), y: box.minY + floor((box.height - h) / 2), width: w, height: h)
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(roundedRect: dst, xRadius: 2, yRadius: 2).addClip()
+                ic.draw(in: dst, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                NSGraphicsContext.restoreGraphicsState()
+            } else {
+                ic.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
         }
         guard editor == nil else { return }
         var r = textRect()
@@ -163,12 +188,17 @@ struct FileTable: NSViewRepresentable {
         /// 表格自己刚写回的选中集合：SwiftUI 回调 updateNSView 时不必再逐项比较一遍
         var pushedSelection: Set<URL> = []
         weak var table: FBTableView?
+        private var colObserver: NSObjectProtocol?
         var ctrl: PaneController { app.controllers[pane] }
 
         init(app: AppState, tab: TabModel, pane: Int) {
             self.app = app; self.tab = tab; self.pane = pane
             super.init()
-            NotificationCenter.default.addObserver(forName: .fbColumnsChanged, object: nil, queue: .main) { [weak self] _ in self?.layoutColumns() }
+            colObserver = NotificationCenter.default.addObserver(forName: .fbColumnsChanged, object: nil, queue: .main) { [weak self] _ in self?.layoutColumns() }
+        }
+        deinit {
+            if let o = colObserver { NotificationCenter.default.removeObserver(o) }
+            NotificationCenter.default.removeObserver(self)
         }
 
         // MARK: 列布局
@@ -414,8 +444,26 @@ struct FileTable: NSViewRepresentable {
             switch id {
             case "name":
                 c.text = it.name
-                c.icon = ThumbCache.listIcon(it)
                 c.tags = it.tags.isEmpty ? NSAttributedString() : tagDots(it.tags)
+                if c.thumbURL != it.url {
+                    c.cancelThumb()
+                    c.isThumb = false
+                    c.icon = ThumbCache.listIcon(it)
+                    if !it.isFolderLike && isVisualThumbFile(it.url) {
+                        let u = it.url
+                        c.thumbURL = u
+                        c.thumbReq = ThumbCache.requestThumb(u, bucket: 64, modified: it.modified) { [weak c] img in
+                            guard let img = img else { return }
+                            let apply = {
+                                guard let c = c, c.thumbURL == u else { return }
+                                c.isThumb = true
+                                c.icon = img
+                                c.thumbReq = nil
+                            }
+                            if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+                        }
+                    }
+                }
             case "date": c.text = fmtDate(it.modified)
             case "size": c.text = it.isFolderLike ? "--" : fmtBytes(it.size)
             case "path": c.text = (it.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath

@@ -7,11 +7,42 @@ import ImageIO
 
 // MARK: 预览区：音视频和访达一样默认不播放，先显示封面帧 + 播放按钮，点按后才创建播放器
 func isAVMedia(_ u: URL) -> Bool {
-    guard let t = UTType(filenameExtension: u.pathExtension.lowercased()) else { return false }
+    let ext = u.pathExtension.lowercased()
+    if ext == "lrf" { return true }
+    guard let t = UTType(filenameExtension: ext) else { return false }
     return t.conforms(to: .audiovisualContent)
 }
-func isVideo(_ u: URL) -> Bool { UTType(filenameExtension: u.pathExtension.lowercased())?.conforms(to: .movie) ?? false }
+func isVideo(_ u: URL) -> Bool {
+    let ext = u.pathExtension.lowercased()
+    if ext == "lrf" { return true }
+    guard let t = UTType(filenameExtension: ext) else { return false }
+    return t.conforms(to: .movie) || t.conforms(to: .video)
+}
 func isImageFile(_ u: URL) -> Bool { UTType(filenameExtension: u.pathExtension.lowercased())?.conforms(to: .image) ?? false }
+/// 列表视图与分栏视图中应展示封面缩略图的文件类型（视频、图片、PDF），与访达保持一致
+func isVisualThumbFile(_ u: URL) -> Bool {
+    let ext = u.pathExtension.lowercased()
+    if ext.isEmpty { return false }
+    if ext == "lrf" || ext == "pdf" { return true }
+    guard let t = UTType(filenameExtension: ext) else { return false }
+    return t.conforms(to: .movie) || t.conforms(to: .video) || t.conforms(to: .image) || t.conforms(to: .pdf)
+}
+
+/// 用 AVAssetImageGenerator 提取视频封面帧：优先取首帧 0s，失败时回退 0.5s，并允许 2s 容差以加快 HEVC/4K 关键帧解码
+func extractVideoFrame(_ u: URL, maxSide: CGFloat) -> NSImage? {
+    let g = AVAssetImageGenerator(asset: AVURLAsset(url: u))
+    g.appliesPreferredTrackTransform = true
+    g.maximumSize = CGSize(width: maxSide, height: maxSide)
+    g.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
+    g.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+    let times = [CMTime.zero, CMTime(seconds: 0.5, preferredTimescale: 600)]
+    for t in times {
+        if let cg = try? g.copyCGImage(at: t, actualTime: nil) {
+            return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        }
+    }
+    return nil
+}
 
 /// 给测试读取的播放状态
 enum MediaPreviewState {
@@ -29,13 +60,15 @@ final class MediaModel: ObservableObject {
         let u = url
         if !isVideo(u) { poster = NSWorkspace.shared.icon(forFile: u.path); return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let g = AVAssetImageGenerator(asset: AVURLAsset(url: u))
-            g.appliesPreferredTrackTransform = true
-            g.maximumSize = CGSize(width: 800, height: 800)
-            let cg = try? g.copyCGImage(at: CMTime(seconds: 0, preferredTimescale: 600), actualTime: nil)
-            DispatchQueue.main.async {
-                if let cg = cg { self.poster = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)) }
-                else { self.poster = NSWorkspace.shared.icon(forFile: u.path) }
+            if let img = extractVideoFrame(u, maxSide: 800) {
+                DispatchQueue.main.async { self.poster = img }
+                return
+            }
+            // AVAssetImageGenerator 解码失败时回退 QuickLook 缩略图，最后才退回通用图标
+            _ = ThumbCache.requestThumb(u, bucket: 512) { img in
+                DispatchQueue.main.async {
+                    self.poster = img ?? NSWorkspace.shared.icon(forFile: u.path)
+                }
             }
         }
     }
@@ -180,16 +213,24 @@ enum QuickActions {
             }
         }
     }
-    /// 新文件换到原位置；原文件移到废纸篓（不永久删除）
+    /// 新文件换到原位置；原文件移到废纸篓（不永久删除），保留原文件的创建时间与访达标签
     static func swapIn(_ tmp: URL, for u: URL) throws -> URL {
         let fm = FileManager.default
         let dates = try? fm.attributesOfItem(atPath: u.path)
+        let oldTags = FileOps.readTags(u)
         var trashed: NSURL?
         try fm.trashItem(at: u, resultingItemURL: &trashed)
         lastTrashed = trashed as URL?
-        try fm.moveItem(at: tmp, to: u)
+        do {
+            try fm.moveItem(at: tmp, to: u)
+        } catch {
+            // 新文件就位失败时把原文件从废纸篓搬回，避免原文件丢失
+            if let t = trashed as URL? { try? fm.moveItem(at: t, to: u) }
+            try? fm.removeItem(at: tmp)
+            throw error
+        }
         if let c = dates?[.creationDate] { try? fm.setAttributes([.creationDate: c], ofItemAtPath: u.path) }
-        try? u.setTags(FileOps.readTags(u))
+        if !oldTags.isEmpty { try? u.setTags(oldTags) }
         return u
     }
 }
@@ -205,7 +246,7 @@ struct FinderInfoView: View {
     @State var busy = false
     @State private var avInfo: (URL, MediaInfo)?
     var body: some View {
-        let m = avInfo?.0 == item.url ? avInfo!.1 : mediaInfo(item.url)
+        let m = avInfo?.0 == item.url ? avInfo!.1 : MediaInfo()
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -242,9 +283,11 @@ struct FinderInfoView: View {
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: item.url) {
-            let base = mediaInfo(item.url)
-            let loaded = await loadAVMediaInfo(item.url, base: base)
-            if !Task.isCancelled { avInfo = (item.url, loaded) }
+            let u = item.url
+            let base = await Task.detached(priority: .userInitiated) { mediaInfo(u) }.value
+            if !Task.isCancelled { avInfo = (u, base) }
+            let loaded = await loadAVMediaInfo(u, base: base)
+            if !Task.isCancelled { avInfo = (u, loaded) }
         }
         if !item.isFolderLike { Divider(); actions.padding(.vertical, 8) }
     }
@@ -288,12 +331,19 @@ struct FinderInfoView: View {
     func rotate() {
         let u = item.url
         if isImageFile(u) {
-            do { _ = try QuickActions.rotateImageLeft(u); ThumbCache.purgeImages(); app.reloadVisible() }
-            catch { app.showError("无法旋转", error.localizedDescription) }
+            do {
+                _ = try QuickActions.rotateImageLeft(u)
+                if let t = QuickActions.lastTrashed { app.recordUndo(.group([.trashed([(u, t)]), .created([u])])) }
+                ThumbCache.purgeImages(); app.reloadVisible()
+            } catch { app.showError("无法旋转", error.localizedDescription) }
         } else {
             busy = true; app.busyText = "正在旋转视频…"
             QuickActions.rotateVideoLeft(u) { r in
-                busy = false; app.busyText = nil; ThumbCache.purgeImages(); app.reloadVisible()
+                busy = false; app.busyText = nil
+                if case .success = r, let t = QuickActions.lastTrashed {
+                    app.recordUndo(.group([.trashed([(u, t)]), .created([u])]))
+                }
+                ThumbCache.purgeImages(); app.reloadVisible()
                 if case .failure(let e) = r { app.showError("无法旋转", e.localizedDescription) }
             }
         }

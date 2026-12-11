@@ -32,6 +32,7 @@ final class ThumbCache {
         let t = UTType(filenameExtension: ext as String) ?? .data
         let i = NSWorkspace.shared.icon(for: t); typeIcons.setObject(i, forKey: ext); return i
     }
+    private static let fallbackQueue = DispatchQueue(label: "filebutler.thumb.fallback", qos: .utility, attributes: .concurrent)
     @discardableResult
     static func requestThumb(_ u: URL, bucket: Int, modified: Date? = nil, done: @escaping (NSImage?) -> Void) -> QLThumbnailGenerator.Request? {
         let key = "\(u.path)|\(bucket)|\(modified?.timeIntervalSince1970 ?? 0)" as NSString
@@ -39,13 +40,40 @@ final class ThumbCache {
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         let req = QLThumbnailGenerator.Request(fileAt: u, size: CGSize(width: bucket, height: bucket), scale: scale, representationTypes: .thumbnail)
         QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
-            guard let cg = rep?.cgImage else { done(nil); return }
-            // 内容很少的文本文件，系统会生成一条细长的缩略图；这种情况保留文件图标（和访达一致）
-            let ar = CGFloat(max(cg.width, cg.height)) / CGFloat(max(1, min(cg.width, cg.height)))
-            if ar > 2.5 { done(nil); return }
-            let i = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
-            images.setObject(i, forKey: key, cost: cg.bytesPerRow * cg.height)
-            done(i)
+            if let cg = rep?.cgImage {
+                // 内容很少的文本文件，系统会生成一条细长的缩略图；这种情况保留文件图标（和访达一致）
+                let ar = CGFloat(max(cg.width, cg.height)) / CGFloat(max(1, min(cg.width, cg.height)))
+                if ar > 2.5 { done(nil); return }
+                let i = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
+                images.setObject(i, forKey: key, cost: cg.bytesPerRow * cg.height)
+                done(i)
+                return
+            }
+            // QuickLook 对外置盘新拷入的 DJI MP4/MOV/LRF 或部分图片可能返回 nil：兜底用 AVAssetImageGenerator / ImageIO 生成封面
+            if isVideo(u) || isImageFile(u) {
+                fallbackQueue.async {
+                    let maxPx = CGFloat(bucket) * scale
+                    var img: NSImage?
+                    if isVideo(u) {
+                        img = extractVideoFrame(u, maxSide: maxPx)
+                    } else if let src = CGImageSourceCreateWithURL(u as CFURL, nil) {
+                        let opts: [CFString: Any] = [
+                            kCGImageSourceCreateThumbnailFromImageAlways: true,
+                            kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceThumbnailMaxPixelSize: Int(maxPx)
+                        ]
+                        if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                            img = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
+                        }
+                    }
+                    if let img = img {
+                        images.setObject(img, forKey: key, cost: Int(maxPx * maxPx * 4))
+                    }
+                    done(img)
+                }
+            } else {
+                done(nil)
+            }
         }
         return req
     }
@@ -74,6 +102,33 @@ struct ThumbView: View {
             if Thread.isMainThread { if u == item.url { img = i } }
             else { DispatchQueue.main.async { if u == item.url { img = i; req = nil } } }
         }
+    }
+}
+
+struct RowThumbIcon: View {
+    let item: FileItem
+    @State private var img: NSImage?
+    @State private var req: QLThumbnailGenerator.Request?
+    var body: some View {
+        Group {
+            if let img = img {
+                Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                    .frame(width: 16, height: 16)
+                    .clipShape(RoundedRectangle(cornerRadius: 2))
+            } else {
+                Image(nsImage: ThumbCache.listIcon(item)).resizable().frame(width: 16, height: 16)
+            }
+        }
+        .task(id: "\(item.url.path)|\(item.modified?.timeIntervalSince1970 ?? 0)") {
+            guard !item.isFolderLike && isVisualThumbFile(item.url) else { img = nil; return }
+            let u = item.url
+            req = ThumbCache.requestThumb(u, bucket: 64, modified: item.modified) { i in
+                guard let i = i else { return }
+                if Thread.isMainThread { if u == item.url { img = i; req = nil } }
+                else { DispatchQueue.main.async { if u == item.url { img = i; req = nil } } }
+            }
+        }
+        .onDisappear { if let r = req { QLThumbnailGenerator.shared.cancel(r) }; req = nil }
     }
 }
 
@@ -229,6 +284,11 @@ final class ColumnLoader: ObservableObject {
             }
         }
     }
+    /// 释放已经离开当前分栏链的目录缓存，控制内存占用
+    func prune(keeping paths: Set<String>) {
+        guard lists.count > paths.count else { return }
+        for k in lists.keys where !paths.contains(k) { lists.removeValue(forKey: k) }
+    }
     /// 这一栏读完时回调一次（→ 键进入还没读完的文件夹时用）
     func whenLoaded(_ u: URL, _ f: @escaping ([FileItem]) -> Void) {
         if let l = lists[u.path] { f(l) } else { waiters[u.path, default: []].append(f) }
@@ -241,8 +301,11 @@ struct ColumnBrowser: View {
     @StateObject var loader = ColumnLoader()
     var columns: [URL] { [tab.path] + tab.columnChain }
     var previewItem: FileItem? {
-        guard tab.selection.count == 1, let u = tab.selection.first, samePath(u.deletingLastPathComponent(), columns.last) else { return nil }
-        let it = makeItem(u); return it.isFolderLike ? nil : it
+        guard tab.selection.count == 1, let u = tab.selection.first, let last = columns.last,
+              samePath(u.deletingLastPathComponent(), last) else { return nil }
+        let mem = columns.count == 1 ? tab.items : (loader.lists[last.path] ?? [])
+        let it = mem.first(where: { samePath($0.url, u) }) ?? makeItem(u)
+        return it.isFolderLike ? nil : it
     }
     var body: some View {
         GeometryReader { geo in
@@ -285,7 +348,8 @@ struct ColumnBrowser: View {
                     scrollToActive(proxy: proxy, paneWidth: pw)
                 }
             }
-            .onChange(of: tab.columnChain) { _ in
+            .onChange(of: tab.columnChain) { chain in
+                loader.prune(keeping: Set(chain.map { $0.path }))
                 DispatchQueue.main.async {
                     withAnimation { scrollToActive(proxy: proxy, paneWidth: pw) }
                 }
@@ -338,7 +402,7 @@ struct ColumnBrowser: View {
                     let sel = tab.selection.contains(it.url) || chosen == it.url
                     let strong = tab.selection.contains(it.url)
                     HStack(spacing: 6) {
-                        Image(nsImage: ThumbCache.listIcon(it)).resizable().frame(width: 16, height: 16)
+                        RowThumbIcon(item: it)
                         if samePath(app.inlineRename, it.url) { InlineNameField(url: it.url, isDir: it.isDir, app: app, fontSize: 12, center: false) }
                         else { Text(it.name).lineLimit(1).truncationMode(.middle).font(.system(size: 12)) }
                         Spacer(minLength: 2)
@@ -562,7 +626,7 @@ struct MetaView: View {
     var compactButtons = false
     @State private var avInfo: (URL, MediaInfo)?
     var body: some View {
-        let m = avInfo?.0 == item.url ? avInfo!.1 : mediaInfo(item.url)
+        let m = avInfo?.0 == item.url ? avInfo!.1 : MediaInfo()
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text(item.name.isEmpty ? "/" : item.name).font(.headline).textSelection(.enabled)
@@ -583,9 +647,11 @@ struct MetaView: View {
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: item.url) {
-            let base = mediaInfo(item.url)
-            let loaded = await loadAVMediaInfo(item.url, base: base)
-            if !Task.isCancelled { avInfo = (item.url, loaded) }
+            let u = item.url
+            let base = await Task.detached(priority: .userInitiated) { mediaInfo(u) }.value
+            if !Task.isCancelled { avInfo = (u, base) }
+            let loaded = await loadAVMediaInfo(u, base: base)
+            if !Task.isCancelled { avInfo = (u, loaded) }
         }
     }
     func row(_ k: String, _ v: String) -> some View {

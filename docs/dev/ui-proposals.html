@@ -1,0 +1,1183 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>文件管家（File Butler）· UI 与交互优化方案（3 套参考提案）</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --bg-elev: #12151e;
+    --bg-card: #161a26;
+    --bg-soft: rgba(255,255,255,0.04);
+    --border: rgba(255,255,255,0.09);
+    --border-strong: rgba(255,255,255,0.16);
+    --text: #eef1f7;
+    --text-2: #9ba5b8;
+    --text-3: #6b7488;
+    --accent: #6b5bfa;
+    --accent-2: #2eb3f5;
+    --accent-soft: rgba(107, 91, 250, 0.16);
+    --green: #34d399;
+    --amber: #f59e0b;
+    --rose: #f43f5e;
+    --mac-win: #1c1e26;
+    --mac-sidebar: rgba(27, 30, 40, 0.88);
+    --mac-toolbar: #232632;
+    --mac-pane: #171921;
+    --mac-pane-inactive: #14161d;
+    --mac-row-alt: rgba(255,255,255,0.025);
+    --mac-hover: rgba(255,255,255,0.06);
+    --mac-sel: rgba(107, 91, 250, 0.34);
+    --mac-sel-border: rgba(107, 91, 250, 0.72);
+    --shadow-win: 0 28px 80px rgba(0,0,0,0.58), 0 0 0 1px rgba(255,255,255,0.1);
+  }
+  [data-theme="light"] {
+    --bg: #f4f6fa;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-soft: rgba(15,23,42,0.04);
+    --border: rgba(15,23,42,0.09);
+    --border-strong: rgba(15,23,42,0.16);
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --accent: #5b4cf0;
+    --accent-2: #0ea5e9;
+    --accent-soft: rgba(91, 76, 240, 0.11);
+    --mac-win: #f7f8fb;
+    --mac-sidebar: rgba(241, 243, 249, 0.92);
+    --mac-toolbar: #f1f3f8;
+    --mac-pane: #ffffff;
+    --mac-pane-inactive: #f8f9fc;
+    --mac-row-alt: rgba(15,23,42,0.022);
+    --mac-hover: rgba(15,23,42,0.05);
+    --mac-sel: rgba(91, 76, 240, 0.14);
+    --mac-sel-border: rgba(91, 76, 240, 0.55);
+    --shadow-win: 0 24px 64px rgba(15,23,42,0.14), 0 0 0 1px rgba(15,23,42,0.1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Sticky Top Nav */
+  .topnav {
+    position: sticky; top: 0; z-index: 100;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    border-bottom: 1px solid var(--border);
+  }
+  .topnav-inner {
+    max-width: 1220px; margin: 0 auto; padding: 12px 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+  .brand-dot {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 800;
+    box-shadow: 0 4px 14px rgba(107,91,250,0.35);
+  }
+  .nav-links { display: flex; gap: 6px; flex-wrap: wrap; }
+  .nav-links a {
+    color: var(--text-2); text-decoration: none; font-size: 13px; padding: 6px 12px;
+    border-radius: 999px; transition: all .18s;
+  }
+  .nav-links a:hover { color: var(--text); background: var(--bg-soft); }
+  .theme-btn {
+    border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--text);
+    padding: 6px 12px; border-radius: 999px; font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px; transition: all .18s;
+  }
+  .theme-btn:hover { border-color: var(--accent); }
+
+  /* Layout */
+  .wrap { max-width: 1220px; margin: 0 auto; padding: 36px 24px 96px; }
+  .hero { padding: 24px 0 36px; border-bottom: 1px solid var(--border); margin-bottom: 44px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600;
+    color: var(--accent-2); background: var(--accent-soft); padding: 4px 12px; border-radius: 999px;
+    margin-bottom: 14px;
+  }
+  h1 { font-size: clamp(26px, 4vw, 38px); letter-spacing: -0.02em; line-height: 1.2; margin-bottom: 12px; }
+  .lead { font-size: 15px; color: var(--text-2); max-width: 780px; }
+
+  /* Reference Pills */
+  .refs-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px; margin-top: 24px;
+  }
+  .ref-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .ref-card .ref-name { font-size: 14px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+  .ref-card .ref-tag { font-size: 11px; color: var(--accent-2); font-weight: 600; }
+  .ref-card p { font-size: 12px; color: var(--text-2); margin-top: 6px; line-height: 1.5; }
+
+  /* Diagnosis */
+  .section-head { margin-bottom: 22px; }
+  .section-head h2 { font-size: 22px; letter-spacing: -0.015em; margin-bottom: 6px; display: flex; align-items: center; gap: 10px; }
+  .section-head p { font-size: 14px; color: var(--text-2); }
+  .pain-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-bottom: 56px; }
+  .pain-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+  }
+  .pain-card .num { font-size: 11px; font-weight: 700; color: var(--amber); text-transform: uppercase; letter-spacing: 0.06em; }
+  .pain-card h3 { font-size: 15px; margin: 6px 0; }
+  .pain-card p { font-size: 13px; color: var(--text-2); }
+
+  /* Proposal Block */
+  .proposal {
+    margin-bottom: 72px; scroll-margin-top: 76px;
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 20px;
+    padding: 28px; box-shadow: 0 12px 36px rgba(0,0,0,0.12);
+  }
+  .prop-top {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
+    gap: 16px; margin-bottom: 20px;
+  }
+  .prop-badge {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700;
+    padding: 4px 11px; border-radius: 999px; margin-bottom: 8px;
+  }
+  .badge-a { background: rgba(46,179,245,0.15); color: #38bdf8; }
+  .badge-b { background: rgba(107,91,250,0.18); color: #a78bfa; }
+  .badge-c { background: rgba(52,211,153,0.16); color: #34d399; }
+  .prop-top h2 { font-size: 24px; letter-spacing: -0.015em; }
+  .prop-sub { font-size: 14px; color: var(--text-2); margin-top: 4px; max-width: 720px; }
+  .prop-meta { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    font-size: 12px; padding: 5px 10px; border-radius: 8px;
+    background: var(--bg-soft); border: 1px solid var(--border); color: var(--text-2);
+  }
+  .chip b { color: var(--text); }
+
+  .interact-tip {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent-2);
+    margin-bottom: 12px; background: var(--bg-soft); padding: 5px 12px; border-radius: 8px;
+    border: 1px dashed var(--border-strong);
+  }
+
+  /* macOS Mockup Shell */
+  .mac-window {
+    background: var(--mac-win); border-radius: 14px; overflow: hidden;
+    box-shadow: var(--shadow-win); margin-bottom: 24px; user-select: none;
+    position: relative;
+  }
+  .lights { display: flex; gap: 7px; align-items: center; }
+  .light { width: 11px; height: 11px; border-radius: 50%; }
+  .light.r { background: #ff5f57; }
+  .light.y { background: #febc2e; }
+  .light.g { background: #28c840; }
+
+  .tb-btn {
+    height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid transparent;
+    background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; transition: all .14s;
+  }
+  .tb-btn:hover { background: var(--mac-hover); color: var(--text); }
+  .tb-btn.active { background: var(--accent-soft); color: var(--text); border-color: var(--mac-sel-border); }
+  .seg {
+    display: inline-flex; background: var(--bg-soft); border: 1px solid var(--border);
+    border-radius: 7px; padding: 2px; gap: 2px;
+  }
+  .seg button {
+    border: none; background: transparent; color: var(--text-2); font-size: 11px;
+    padding: 3px 8px; border-radius: 5px; cursor: pointer; transition: all .14s;
+  }
+  .seg button.active { background: var(--bg-elev); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
+
+  /* Common Mockup Internals */
+  .mac-body { display: flex; min-height: 410px; }
+  .sb {
+    width: 205px; flex-shrink: 0; background: var(--mac-sidebar);
+    border-right: 1px solid var(--border); padding: 10px 8px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .sb-sec-title {
+    font-size: 10px; font-weight: 700; color: var(--text-3); padding: 2px 8px;
+    display: flex; justify-content: space-between; align-items: center; cursor: pointer;
+    letter-spacing: 0.04em;
+  }
+  .sb-item {
+    display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px;
+    font-size: 12px; color: var(--text); cursor: pointer; transition: background .12s;
+  }
+  .sb-item:hover { background: var(--mac-hover); }
+  .sb-item.active { background: var(--mac-sel); font-weight: 600; }
+  .sb-item .meta { margin-left: auto; font-size: 10px; color: var(--text-3); }
+  .sb-eject {
+    margin-left: auto; opacity: 0.55; border: none; background: transparent; color: var(--text-2);
+    cursor: pointer; font-size: 11px; padding: 2px 4px; border-radius: 4px;
+  }
+  .sb-eject:hover { opacity: 1; background: var(--mac-hover); }
+  .cap-bar { height: 3px; border-radius: 2px; background: var(--border); margin-top: 3px; overflow: hidden; }
+  .cap-fill { height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+
+  .panes { flex: 1; display: flex; min-width: 0; }
+  .pane {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    background: var(--mac-pane-inactive); border-right: 1px solid var(--border);
+    transition: background .15s; position: relative;
+  }
+  .pane:last-child { border-right: none; }
+  .pane.active { background: var(--mac-pane); }
+
+  .file-list { flex: 1; padding: 4px 0; overflow: hidden; }
+  .frow {
+    display: grid; grid-template-columns: 1fr 82px 62px; gap: 8px; align-items: center;
+    padding: 5px 12px; font-size: 12px; cursor: pointer; transition: background .1s;
+  }
+  .frow:nth-child(even) { background: var(--mac-row-alt); }
+  .frow:hover { background: var(--mac-hover); }
+  .frow.sel { background: var(--mac-sel); }
+  .frow .fname { display: flex; align-items: center; gap: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .frow .fmeta { font-size: 11px; color: var(--text-3); text-align: right; font-variant-numeric: tabular-nums; }
+  .tag-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+
+  .statusbar {
+    height: 28px; padding: 0 12px; border-top: 1px solid var(--border);
+    background: var(--mac-toolbar); display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--text-2); gap: 10px;
+  }
+
+  /* Proposal A Specific */
+  .tb-a {
+    height: 44px; padding: 0 14px; background: var(--mac-toolbar); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px;
+  }
+  .ctx-pill {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 999px;
+    background: var(--accent-soft); border: 1px solid var(--mac-sel-border);
+    font-size: 11px; color: var(--text); animation: fadeIn .18s ease;
+  }
+  .ctx-pill button {
+    border: none; background: transparent; color: var(--text); font-size: 11px;
+    padding: 2px 6px; border-radius: 999px; cursor: pointer;
+  }
+  .ctx-pill button:hover { background: var(--mac-hover); }
+  .search-cap {
+    margin-left: auto; height: 24px; border-radius: 999px; padding: 0 10px;
+    border: 1px solid var(--border-strong); background: var(--mac-pane);
+    color: var(--text-2); font-size: 11px; display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer; transition: width .2s;
+  }
+  .pane-head-a {
+    height: 30px; padding: 0 10px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2);
+  }
+  .active-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); opacity: 0.35; }
+  .pane.active .active-dot { background: var(--accent-2); opacity: 1; box-shadow: 0 0 8px var(--accent-2); }
+  .drawer-a {
+    width: 220px; flex-shrink: 0; border-left: 1px solid var(--border);
+    background: var(--mac-sidebar); display: flex; flex-direction: column;
+  }
+  .drawer-tabs { display: flex; padding: 6px; gap: 4px; border-bottom: 1px solid var(--border); }
+  .drawer-tabs button {
+    flex: 1; border: none; background: transparent; color: var(--text-2); font-size: 11px;
+    padding: 4px; border-radius: 6px; cursor: pointer;
+  }
+  .drawer-tabs button.active { background: var(--bg-elev); color: var(--text); font-weight: 600; }
+  .drawer-body { padding: 12px; font-size: 12px; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+  .transfer-pill {
+    display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft);
+    border: 1px solid var(--mac-sel-border); border-radius: 999px; padding: 2px 8px; color: var(--text);
+  }
+  .transfer-pill button {
+    border: none; background: transparent; color: var(--text); font-size: 11px; cursor: pointer; padding: 0 4px;
+  }
+  .transfer-pill button:hover { text-decoration: underline; }
+
+  /* Proposal B Specific (Bloom x Arc) */
+  .pin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 2px; }
+  .pin-tile {
+    background: var(--bg-soft); border: 1px solid var(--border); border-radius: 9px;
+    padding: 8px; cursor: pointer; transition: all .14s; display: flex; flex-direction: column; gap: 3px;
+  }
+  .pin-tile:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .pin-tile.active { background: var(--mac-sel); border-color: var(--mac-sel-border); }
+  .pin-tile .pt-ico { font-size: 15px; }
+  .pin-tile .pt-name { font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pin-tile .pt-sub { font-size: 10px; color: var(--text-3); }
+  .ws-bar {
+    margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border);
+    display: flex; gap: 4px;
+  }
+  .ws-pill {
+    flex: 1; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text-2);
+    font-size: 11px; padding: 5px 4px; border-radius: 7px; cursor: pointer; text-align: center;
+  }
+  .ws-pill.active { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-color: transparent; font-weight: 600; }
+  .merged-tabbar {
+    height: 32px; padding: 4px 8px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 6px; background: var(--mac-toolbar);
+  }
+  .mtab {
+    height: 24px; padding: 0 9px; border-radius: 6px; font-size: 11px; color: var(--text-2);
+    display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+    border: 1px solid transparent; background: transparent;
+  }
+  .mtab.active {
+    background: var(--mac-pane); color: var(--text); border-color: var(--border-strong); font-weight: 600;
+  }
+  .crumb-sep { opacity: 0.4; }
+  .portal-shelf {
+    position: absolute; right: 16px; bottom: 38px; width: 224px;
+    background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+    backdrop-filter: blur(16px); border: 1px solid var(--mac-sel-border);
+    border-radius: 12px; padding: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.35);
+    font-size: 11px; z-index: 5;
+  }
+  .footprints-pop {
+    position: absolute; left: 16px; bottom: 36px; width: 280px;
+    background: var(--bg-elev); border: 1px solid var(--border-strong);
+    border-radius: 12px; padding: 10px; box-shadow: 0 14px 36px rgba(0,0,0,0.4);
+    font-size: 11px; z-index: 6; display: none;
+  }
+  .footprints-pop.open { display: block; animation: fadeIn .15s ease; }
+
+  /* Proposal C Specific (QSpace x Marta x Raycast) */
+  .tb-c {
+    height: 38px; padding: 0 12px; background: var(--mac-toolbar); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px;
+  }
+  .cmd-trigger {
+    flex: 1; max-width: 380px; margin: 0 auto; height: 24px; border-radius: 7px;
+    border: 1px solid var(--border-strong); background: var(--mac-pane);
+    color: var(--text-2); font-size: 11px; padding: 0 10px;
+    display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+  }
+  .cmd-trigger:hover { border-color: var(--accent); color: var(--text); }
+  .kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px;
+    padding: 1px 5px; border-radius: 4px; background: var(--bg-soft); border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .pane-c {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    background: var(--mac-pane-inactive); border: 1px solid var(--border);
+    border-radius: 8px; overflow: hidden; transition: all .14s;
+  }
+  .pane-c.active {
+    background: var(--mac-pane); border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent-soft);
+  }
+  .pane-c-head {
+    height: 28px; padding: 0 8px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; font-size: 11px;
+    background: var(--bg-soft);
+  }
+  .pane-c.active .pane-c-head { background: var(--accent-soft); }
+  .panes-c-wrap { flex: 1; padding: 6px; display: flex; gap: 6px; min-width: 0; background: var(--mac-win); }
+  .palette-modal {
+    position: absolute; top: 48px; left: 50%; transform: translateX(-50%); width: 420px;
+    background: var(--bg-elev); border: 1px solid var(--mac-sel-border); border-radius: 12px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55); z-index: 10; overflow: hidden; display: none;
+  }
+  .palette-modal.open { display: block; animation: fadeIn .15s ease; }
+
+  /* Feature cards below each mockup */
+  .feat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .feat {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+  }
+  .feat h4 { font-size: 13px; margin-bottom: 5px; display: flex; align-items: center; gap: 6px; }
+  .feat p { font-size: 12px; color: var(--text-2); line-height: 1.55; }
+
+  /* Comparison Table */
+  .table-wrap {
+    overflow-x: auto; background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 16px; margin-top: 16px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 13px 16px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; color: var(--text-2); font-weight: 600; background: var(--bg-soft); }
+  tr:last-child td { border-bottom: none; }
+  .rec-box {
+    margin-top: 28px; padding: 22px 24px; border-radius: 16px;
+    background: linear-gradient(135deg, rgba(107,91,250,0.12), rgba(46,179,245,0.08));
+    border: 1px solid var(--mac-sel-border);
+  }
+  .rec-box h3 { font-size: 16px; margin-bottom: 8px; }
+  .rec-box p { font-size: 13.5px; color: var(--text-2); }
+  .rec-box ul { margin: 10px 0 0 18px; font-size: 13px; color: var(--text); }
+  .rec-box li { margin-bottom: 5px; }
+
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+  @media (max-width: 860px) {
+    .mac-body { flex-direction: column; }
+    .sb, .drawer-a { width: 100%; border-right: none; border-left: none; border-bottom: 1px solid var(--border); }
+    .panes, .panes-c-wrap { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="topnav-inner">
+    <div class="brand">
+      <div class="brand-dot">F</div>
+      <span>文件管家 · UI 与交互优化提案</span>
+    </div>
+    <div class="nav-links">
+      <a href="#diagnosis">现状诊断</a>
+      <a href="#plan-a">方案 A · 原生精炼</a>
+      <a href="#plan-b">方案 B · 工作区画布</a>
+      <a href="#plan-c">方案 C · 效率驾驶舱</a>
+      <a href="#compare">对比与建议</a>
+    </div>
+    <button class="theme-btn" id="themeToggle" type="button">☀️ 切换浅色</button>
+  </div>
+</nav>
+
+<main class="wrap">
+  <!-- HERO -->
+  <header class="hero">
+    <div class="eyebrow">基于 File Butler v0.7.1 · 对标 5 款主流 macOS 文件管理器</div>
+    <h1>3 套 UI 界面与交互优化方案</h1>
+    <p class="lead">
+      文件管家目前已完成双栏、多标签页、置顶文件夹、保存布局、FSEvents 实时刷新、访达式搜索、命令面板、批量重命名与文件架等核心能力。
+      本页结合 <strong>ForkLift 4、Bloom、QSpace Pro、Path Finder、Marta</strong> 五款标杆产品的交互范式，输出 3 套定位截然不同的界面演进方案——每套都提供<strong>可点击交互的 macOS 窗口原型</strong>，方便直接体验取舍。
+    </p>
+
+    <div class="refs-grid">
+      <div class="ref-card">
+        <div class="ref-name">ForkLift 4 <span class="ref-tag">原生双栏标杆</span></div>
+        <p>最贴近 Apple HIG 的双栏美学：克制的工具栏、清晰的源/目标栏视觉反馈、顺滑的传输队列。</p>
+      </div>
+      <div class="ref-card">
+        <div class="ref-name">Bloom <span class="ref-tag">现代极简新锐</span></div>
+        <p>2025–2026 口碑极佳的访达替代品：悬浮文件架（Portal）、可视化撤销足迹（Footprints）、预览栏内联图片工具。</p>
+      </div>
+      <div class="ref-card">
+        <div class="ref-name">QSpace Pro <span class="ref-tag">多窗格之王</span></div>
+        <p>灵活的 1/2/3/4 栏网格布局、一键工作区切换、每栏独立迷你操作头。</p>
+      </div>
+      <div class="ref-card">
+        <div class="ref-name">Marta &amp; Raycast <span class="ref-tag">键盘效率极客</span></div>
+        <p>极窄顶栏、居中命令面板入口、底部动态快捷键提示条，双手不离键盘完成全部操作。</p>
+      </div>
+    </div>
+  </header>
+
+  <!-- DIAGNOSIS -->
+  <section id="diagnosis">
+    <div class="section-head">
+      <h2>现状 UI 与交互痛点诊断（v0.7.1）</h2>
+      <p>以下 3 处结构性问题，是 3 套优化方案共同着力解决的核心：</p>
+    </div>
+    <div class="pain-grid">
+      <div class="pain-card">
+        <div class="num">痛点 01 · 顶部三层堆叠</div>
+        <h3>工具栏 + 标签栏 + 路径栏占用 ~110pt 高度</h3>
+        <p>双栏打开时，顶部出现三层水平条，视觉噪音偏重；同时工具栏塞了 11 个按钮，窗口缩窄到 900pt 时不得不折叠进 <code>&gt;&gt;</code> 溢出菜单。</p>
+      </div>
+      <div class="pain-card">
+        <div class="num">痛点 02 · 侧边栏纵向过长</div>
+        <h3>8 个分区平铺，信息密度不均</h3>
+        <p>置顶、个人收藏、位置、书签、布局、最近访问、标签、已存搜索纵向堆叠，外接盘与常用布局在长列表里仍容易被淹没。</p>
+      </div>
+      <div class="pain-card">
+        <div class="num">痛点 03 · 双栏方向感与文件架占位</div>
+        <h3>活动栏区分较弱，文件架挤占底部</h3>
+        <p>目前主要靠顶部 2px 细线标示活动栏，左/右互传时“源 → 目标”不够直觉；文件架开启时在底部占一整条高度，挤压列表空间。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= PROPOSAL A ================= -->
+  <section class="proposal" id="plan-a">
+    <div class="prop-top">
+      <div>
+        <div class="prop-badge badge-a">方案 A · 推荐稳健升级</div>
+        <h2>原生精炼流 · ForkLift 4 × macOS Liquid Glass</h2>
+        <p class="prop-sub">零学习成本的「更像访达的访达」：大幅精简顶栏按钮、引入上下文操作胶囊、强化双栏源/目标对比，把预览与文件架收进右侧抽屉。</p>
+      </div>
+      <div class="prop-meta">
+        <span class="chip">参考：<b>ForkLift 4 / 原生访达</b></span>
+        <span class="chip">改造成本：<b>低–中</b></span>
+        <span class="chip">适合版本：<b>v0.8 直接落地</b></span>
+      </div>
+    </div>
+
+    <div class="interact-tip">👆 可点击原型体验：点选左/右栏切换活动态、点选文件观察顶部「上下文操作胶囊」和底部「拷贝到右栏 →」、切换右侧「预览 / 文件架」抽屉、折叠侧边栏分组。</div>
+
+    <div class="mac-window" id="win-a">
+      <!-- Toolbar A -->
+      <div class="tb-a">
+        <div class="lights"><span class="light r"></span><span class="light y"></span><span class="light g"></span></div>
+        <button class="tb-btn" title="边栏">◧</button>
+        <div style="display:flex;gap:2px;">
+          <button class="tb-btn">‹</button>
+          <button class="tb-btn">›</button>
+          <button class="tb-btn">↑</button>
+        </div>
+        <div class="seg" id="a-view-seg">
+          <button data-v="icon">⊞</button>
+          <button class="active" data-v="list">☰</button>
+          <button data-v="col">⫼</button>
+          <button data-v="gal">▣</button>
+        </div>
+        <!-- Contextual action pill when selection > 0 -->
+        <div class="ctx-pill" id="a-ctx-pill">
+          <span id="a-sel-label" style="padding:0 4px;font-weight:600;">已选 1 项</span>
+          <button>重命名</button>
+          <button>标签</button>
+          <button>共享</button>
+          <button>移到废纸篓</button>
+        </div>
+        <div class="search-cap" id="a-search">🔍 搜索 <span class="kbd">⌘F</span></div>
+      </div>
+
+      <div class="mac-body">
+        <!-- Sidebar A -->
+        <aside class="sb">
+          <div>
+            <div class="sb-sec-title" onclick="toggleSec('a-sec-fav')"><span>个人收藏</span><span>▾</span></div>
+            <div id="a-sec-fav">
+              <div class="sb-item">🏠 个人</div>
+              <div class="sb-item">🖥 桌面</div>
+              <div class="sb-item active">📥 下载</div>
+            </div>
+          </div>
+          <div>
+            <div class="sb-sec-title" onclick="toggleSec('a-sec-vol')"><span>位置（磁盘）</span><span>▾</span></div>
+            <div id="a-sec-vol">
+              <div class="sb-item" style="flex-direction:column;align-items:stretch;gap:2px;">
+                <div style="display:flex;align-items:center;gap:7px;">💾 <span>Macintosh HD</span> <span class="meta">440 GB</span></div>
+                <div class="cap-bar"><div class="cap-fill" style="width:56%"></div></div>
+              </div>
+              <div class="sb-item" style="flex-direction:column;align-items:stretch;gap:2px;">
+                <div style="display:flex;align-items:center;gap:7px;">🔌 <span>Seed</span> <span class="meta">662 GB</span><button class="sb-eject" title="推出 Seed">⏏</button></div>
+                <div class="cap-bar"><div class="cap-fill" style="width:34%"></div></div>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="sb-sec-title" onclick="toggleSec('a-sec-lay')"><span>布局</span><span>+</span></div>
+            <div id="a-sec-lay">
+              <div class="sb-item">🎬 剪辑 <span class="meta">yostNano ⇄ Seed</span></div>
+              <div class="sb-item">💻 开发 <span class="meta">file-butler</span></div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Dual Panes A -->
+        <div class="panes">
+          <div class="pane active" id="a-pane-0" onclick="setActiveA(0)">
+            <div class="pane-head-a">
+              <span class="active-dot"></span>
+              <strong>下载</strong>
+              <span style="opacity:.45">›</span>
+              <span style="opacity:.7">11月素材</span>
+              <span style="margin-left:auto;font-size:10px;opacity:.6;">按修改日期 ▾</span>
+            </div>
+            <div class="file-list">
+              <div class="frow sel" onclick="selectRowA(event, this, 'VID_20261127_海口剪辑.mp4')">
+                <span class="fname">🎬 VID_20261127_海口剪辑.mp4 <span class="tag-dot" style="background:#38bdf8"></span></span>
+                <span class="fmeta">今天 14:20</span><span class="fmeta">1.42 GB</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, '配乐_轻快节奏.wav')">
+                <span class="fname">🎵 配乐_轻快节奏.wav</span>
+                <span class="fmeta">昨天 21:05</span><span class="fmeta">48.2 MB</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, 'README.md')">
+                <span class="fname">📝 README.md</span>
+                <span class="fmeta">11-24</span><span class="fmeta">6.4 KB</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, '封面草稿.png')">
+                <span class="fname">🖼 封面草稿.png <span class="tag-dot" style="background:#f59e0b"></span></span>
+                <span class="fmeta">11-23</span><span class="fmeta">3.8 MB</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, '导出成片')">
+                <span class="fname">📁 导出成片</span>
+                <span class="fmeta">11-20</span><span class="fmeta">--</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="pane" id="a-pane-1" onclick="setActiveA(1)">
+            <div class="pane-head-a">
+              <span class="active-dot"></span>
+              <strong>Seed</strong>
+              <span style="opacity:.45">›</span>
+              <span style="opacity:.7">11月</span>
+              <span style="margin-left:auto;font-size:10px;opacity:.6;">按名称 ▴</span>
+            </div>
+            <div class="file-list">
+              <div class="frow" onclick="selectRowA(event, this, 'A机_DJI_Pocket3')">
+                <span class="fname">📁 A机_DJI_Pocket3</span>
+                <span class="fmeta">11-27</span><span class="fmeta">--</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, 'B机_iPhone')">
+                <span class="fname">📁 B机_iPhone</span>
+                <span class="fmeta">11-26</span><span class="fmeta">--</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, 'Garmin_1127.fit')">
+                <span class="fname">📊 Garmin_1127.fit</span>
+                <span class="fmeta">11-27</span><span class="fmeta">182 KB</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, 'font')">
+                <span class="fname">📁 font</span>
+                <span class="fmeta">06-26</span><span class="fmeta">--</span>
+              </div>
+              <div class="frow" onclick="selectRowA(event, this, 'music')">
+                <span class="fname">📁 music</span>
+                <span class="fmeta">10-26</span><span class="fmeta">--</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Drawer A: Preview / Shelf Tabs -->
+        <aside class="drawer-a">
+          <div class="drawer-tabs">
+            <button class="active" id="a-tab-prev" onclick="switchDrawerA('prev')">预览</button>
+            <button id="a-tab-shelf" onclick="switchDrawerA('shelf')">文件架 (2)</button>
+          </div>
+          <div class="drawer-body" id="a-drawer-prev">
+            <div style="height:120px;border-radius:10px;background:linear-gradient(135deg,#1e293b,#0f172a);display:grid;place-items:center;border:1px solid var(--border);position:relative;">
+              <div style="width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,0.18);display:grid;place-items:center;color:#fff;">▶</div>
+            </div>
+            <div>
+              <div style="font-weight:700;font-size:13px;" id="a-prev-name">VID_20261127_海口剪辑.mp4</div>
+              <div style="font-size:11px;color:var(--text-3);margin-top:2px;">MPEG-4 影片 · 1.42 GB</div>
+            </div>
+            <div style="font-size:11px;color:var(--text-2);display:grid;gap:4px;border-top:1px solid var(--border);padding-top:8px;">
+              <div style="display:flex;justify-content:space-between;"><span>分辨率</span><span>3840×2160</span></div>
+              <div style="display:flex;justify-content:space-between;"><span>时长</span><span>04:18</span></div>
+            </div>
+          </div>
+          <div class="drawer-body" id="a-drawer-shelf" style="display:none;">
+            <div style="font-size:11px;color:var(--text-2);">跨文件夹暂存（不移动原文件）</div>
+            <div class="sb-item" style="background:var(--bg-soft);">🖼 封面草稿.png</div>
+            <div class="sb-item" style="background:var(--bg-soft);">🎵 配乐_轻快节奏.wav</div>
+            <div style="margin-top:auto;display:flex;gap:6px;">
+              <button class="tb-btn active" style="flex:1;justify-content:center;">拷贝到左栏</button>
+              <button class="tb-btn" style="flex:1;justify-content:center;border-color:var(--border);">移动</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div class="statusbar">
+        <span><strong style="color:var(--accent-2);" id="a-active-txt">左栏</strong> · 5 个项目 · 已选 1 项 (1.42 GB)</span>
+        <div class="transfer-pill" id="a-transfer-pill">
+          <button>拷贝到右栏 →</button>
+          <span style="opacity:.35">|</span>
+          <button>移动到右栏 →</button>
+        </div>
+        <span>可用空间 440.5 GB</span>
+      </div>
+    </div>
+
+    <div class="feat-grid">
+      <div class="feat">
+        <h4>1. 上下文操作胶囊（工具栏瘦身 50%）</h4>
+        <p>空闲时工具栏只留导航、视图切换与搜索；选中文件后动态浮现「重命名 / 标签 / 共享 / 废纸篓」胶囊，彻底解决窄窗口工具栏拥挤。</p>
+      </div>
+      <div class="feat">
+        <h4>2. 双栏源/目标方向反馈</h4>
+        <p>活动栏背景提亮 + 蓝色状态灯，非活动栏柔化；底部状态栏中央出现「拷贝/移动到另一栏 →」快捷胶囊，鼠标点按与 F5/F6 体验一致。</p>
+      </div>
+      <div class="feat">
+        <h4>3. 磁盘容量微条 + 可折叠侧边栏</h4>
+        <p>「位置」区为每个内置盘与外接 SSD 显示 3px 细容量条和悬停推出键，各分区可折叠，减少视觉滚动。</p>
+      </div>
+      <div class="feat">
+        <h4>4. 右侧抽屉合一（预览 / 文件架）</h4>
+        <p>把原本占底栏整行的文件架收进右侧抽屉顶部的轻量 Tab，让文件列表始终保留最大纵向视野。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= PROPOSAL B ================= -->
+  <section class="proposal" id="plan-b">
+    <div class="prop-top">
+      <div>
+        <div class="prop-badge badge-b">方案 B · 现代感与辨识度最高</div>
+        <h2>工作区画布流 · Bloom × Arc 浏览器范式</h2>
+        <p class="prop-sub">围绕「任务工作区」重塑侧边栏与顶栏：2×2 置顶磁贴、底部一键布局切换条、标签与面包屑合一、悬浮文件架气泡与可视化「操作足迹」撤销记录。</p>
+      </div>
+      <div class="prop-meta">
+        <span class="chip">参考：<b>Bloom / Arc</b></span>
+        <span class="chip">改造成本：<b>中</b></span>
+        <span class="chip">适合版本：<b>v0.8 – v0.9 核心升级</b></span>
+      </div>
+    </div>
+
+    <div class="interact-tip">👆 可点击原型体验：点侧边栏顶部 2×2 置顶磁贴、切换底部「布局工作区（剪辑/开发/整理）」、点击左下角「🕒 操作足迹」查看撤销历史、切换预览栏「排版 / 编辑」模式。</div>
+
+    <div class="mac-window" id="win-b">
+      <div class="mac-body" style="min-height:430px;">
+        <!-- Arc-style Sidebar B -->
+        <aside class="sb" style="width:224px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 2px;">
+            <div class="lights"><span class="light r"></span><span class="light y"></span><span class="light g"></span></div>
+            <div style="display:flex;gap:4px;">
+              <button class="tb-btn" style="height:22px;padding:0 6px;">‹</button>
+              <button class="tb-btn" style="height:22px;padding:0 6px;">›</button>
+            </div>
+          </div>
+
+          <!-- 2x2 Pinned Tiles -->
+          <div class="pin-grid" id="b-pins">
+            <div class="pin-tile active" onclick="pickPinB(this, 'yostNano')">
+              <span class="pt-ico">🎬</span>
+              <span class="pt-name">yostNano</span>
+              <span class="pt-sub">置顶</span>
+            </div>
+            <div class="pin-tile" onclick="pickPinB(this, 'Seed SSD')">
+              <span class="pt-ico">🔌</span>
+              <span class="pt-name">Seed</span>
+              <span class="pt-sub">662 GB 可用</span>
+            </div>
+            <div class="pin-tile" onclick="pickPinB(this, '11月素材')">
+              <span class="pt-ico">📂</span>
+              <span class="pt-name">11月素材</span>
+              <span class="pt-sub">Seed/11月</span>
+            </div>
+            <div class="pin-tile" onclick="pickPinB(this, '下载')">
+              <span class="pt-ico">📥</span>
+              <span class="pt-name">下载</span>
+              <span class="pt-sub">115 项</span>
+            </div>
+          </div>
+
+          <div>
+            <div class="sb-sec-title"><span>个人收藏</span></div>
+            <div class="sb-item">🏠 个人</div>
+            <div class="sb-item">🖥 桌面</div>
+            <div class="sb-item">☁️ iCloud 云盘</div>
+          </div>
+
+          <div>
+            <div class="sb-sec-title"><span>已存搜索</span></div>
+            <div class="sb-item">🔎 本周 4K 视频</div>
+            <div class="sb-item">🔎 大于 500MB</div>
+          </div>
+
+          <!-- Workspace Switcher at bottom of sidebar -->
+          <div class="ws-bar" id="b-ws">
+            <button class="ws-pill active" onclick="switchWsB(this, '剪辑', 'yostNano', 'Seed › 11月')">🎬 剪辑</button>
+            <button class="ws-pill" onclick="switchWsB(this, '开发', 'file-butler', 'docs')">💻 开发</button>
+            <button class="ws-pill" onclick="switchWsB(this, '整理', '下载', '桌面')">🗂 整理</button>
+          </div>
+        </aside>
+
+        <!-- Main Area B -->
+        <div style="flex:1;display:flex;flex-direction:column;min-width:0;">
+          <!-- Merged Tab + Breadcrumb Bar -->
+          <div class="panes">
+            <div class="pane active">
+              <div class="merged-tabbar">
+                <span class="mtab active" id="b-left-crumb">
+                  <span>🎬</span> <span id="b-left-name">yostNano</span>
+                  <span class="crumb-sep">›</span><span style="opacity:.75;font-weight:400;">片头工程</span>
+                </span>
+                <span class="mtab">📄 脚本</span>
+                <span class="tb-btn" style="margin-left:auto;height:22px;">+</span>
+              </div>
+              <div class="file-list">
+                <div class="frow sel">
+                  <span class="fname">📝 拍摄脚本_v2.md</span>
+                  <span class="fmeta">刚刚</span><span class="fmeta">12 KB</span>
+                </div>
+                <div class="frow">
+                  <span class="fname">🖼 封面_横版.png</span>
+                  <span class="fmeta">今天 10:15</span><span class="fmeta">4.6 MB</span>
+                </div>
+                <div class="frow">
+                  <span class="fname">🎬 intro_4k.mov</span>
+                  <span class="fmeta">昨天</span><span class="fmeta">820 MB</span>
+                </div>
+                <div class="frow">
+                  <span class="fname">📁 字幕与贴纸</span>
+                  <span class="fmeta">11-22</span><span class="fmeta">--</span>
+                </div>
+                <div class="frow">
+                  <span class="fname">📁 导出归档</span>
+                  <span class="fmeta">11-19</span><span class="fmeta">--</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pane">
+              <div class="merged-tabbar">
+                <span class="mtab active" id="b-right-crumb">
+                  <span>🔌</span> <span id="b-right-name">Seed › 11月</span>
+                </span>
+                <span class="tb-btn" style="margin-left:auto;height:22px;" title="搜索">🔍</span>
+              </div>
+              <!-- Inline v0.8 Preview Card inside right or preview pane -->
+              <div style="padding:14px;display:flex;flex-direction:column;gap:10px;flex:1;">
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <span style="font-size:12px;font-weight:700;">📝 拍摄脚本_v2.md</span>
+                  <div class="seg" id="b-md-seg">
+                    <button class="active" onclick="toggleMdB('render', this)">排版预览</button>
+                    <button onclick="toggleMdB('edit', this)">编辑</button>
+                  </div>
+                </div>
+                <div id="b-md-render" style="background:var(--bg-soft);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12px;line-height:1.65;">
+                  <div style="font-weight:700;font-size:14px;margin-bottom:6px;">海口 10km 晨跑 Vlog 脚本</div>
+                  <div style="color:var(--text-2);">• <strong>00:00 开场</strong>：日出海岸线航拍 + 配速 HUD 淡入</div>
+                  <div style="color:var(--text-2);">• <strong>00:18 中段</strong>：心率 158 bpm 爬坡特写，切换鼓点卡点</div>
+                  <div style="color:var(--text-2);">• <strong>01:10 结尾</strong>：冲线数据总览卡片 + 下期预告</div>
+                </div>
+                <div id="b-md-edit" style="display:none;background:var(--bg-soft);border:1px solid var(--mac-sel-border);border-radius:10px;padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:11px;line-height:1.7;color:var(--accent-2);">
+                  # 海口 10km 晨跑 Vlog 脚本<br/>
+                  - **00:00 开场**：日出海岸线航拍 + 配速 HUD 淡入<br/>
+                  - **00:18 中段**：心率 158 bpm 爬坡特写<br/>
+                  - **01:10 结尾**：冲线数据总览卡片
+                </div>
+                <div style="margin-top:auto;display:flex;gap:6px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border);">
+                  <span style="font-size:11px;color:var(--text-3);width:100%;">v0.8 图片快捷处理（保留原图）：</span>
+                  <button class="tb-btn" style="border-color:var(--border);">转 WebP</button>
+                  <button class="tb-btn" style="border-color:var(--border);">缩放 50%</button>
+                  <button class="tb-btn" style="border-color:var(--border);">水平翻转</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Floating Portal Shelf Bubble -->
+          <div class="portal-shelf" id="b-shelf">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong>📥 悬浮文件架 · 2 项</strong>
+              <button class="sb-eject" onclick="document.getElementById('b-shelf').style.display='none'">✕</button>
+            </div>
+            <div style="color:var(--text-2);margin-bottom:8px;">封面_横版.png · intro_4k.mov</div>
+            <div style="display:flex;gap:6px;">
+              <button class="tb-btn active" style="flex:1;justify-content:center;height:22px;font-size:11px;">全部拷贝到此</button>
+              <button class="tb-btn" style="height:22px;font-size:11px;border-color:var(--border);">拖动全部</button>
+            </div>
+          </div>
+
+          <!-- Footprints Undo Popover -->
+          <div class="footprints-pop" id="b-footprints">
+            <div style="font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;">
+              <span>🕒 操作足迹（可一键撤销）</span>
+              <button class="sb-eject" onclick="toggleFootprints()">✕</button>
+            </div>
+            <div class="sb-item" style="font-size:11px;">✏️ 批量重命名 18 个视频 <span class="meta">2分钟前</span></div>
+            <div class="sb-item" style="font-size:11px;">📦 移动 3 项 → Seed/11月 <span class="meta">11分钟前</span></div>
+            <div class="sb-item" style="font-size:11px;">🗑 移到废纸篓：草稿_old.png <span class="meta">25分钟前</span></div>
+          </div>
+
+          <div class="statusbar">
+            <button class="tb-btn" style="height:20px;font-size:11px;" onclick="toggleFootprints()">🕒 操作足迹 (3)</button>
+            <span>当前布局：<strong id="b-ws-label">剪辑</strong> · 5 个项目</span>
+            <button class="tb-btn" style="height:20px;font-size:11px;" onclick="document.getElementById('b-shelf').style.display='block'">📥 文件架 (2)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="feat-grid">
+      <div class="feat">
+        <h4>1. Arc 式 2×2 置顶磁贴 + 底部工作区</h4>
+        <p>把 v0.7 刚做的「置顶文件夹」升级为 2×2 视觉磁贴，把「保存布局」固定在侧边栏底部做一键切换条，切换项目像换桌面一样轻快。</p>
+      </div>
+      <div class="feat">
+        <h4>2. 标签栏 + 面包屑二合一</h4>
+        <p>激活标签内直接呈现路径面包屑，省掉一整行 28pt 的独立路径栏；视觉瞬间清爽，尤其在 13/14 寸笔记本屏幕上收益巨大。</p>
+      </div>
+      <div class="feat">
+        <h4>3. 悬浮文件架（Portal）+ 操作足迹</h4>
+        <p>借鉴 Bloom：文件架改为右下角半透明悬浮气泡不占布局；把 v0.7 的 50 步撤销栈做成可点击的「操作足迹」弹窗，安全感拉满。</p>
+      </div>
+      <div class="feat">
+        <h4>4. 原生承接 v0.8 预览与图片工具</h4>
+        <p>预览区内置「排版 / 编辑」分段开关与「转格式 / 缩放 / 翻转」快捷条，完美契合既定 v0.8 路线图。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= PROPOSAL C ================= -->
+  <section class="proposal" id="plan-c">
+    <div class="prop-top">
+      <div>
+        <div class="prop-badge badge-c">方案 C · 重度效率与键盘党最爱</div>
+        <h2>效率驾驶舱流 · QSpace Pro × Marta × Raycast</h2>
+        <p class="prop-sub">把每一像素都留给文件本身：38pt 超薄顶栏 + 居中 ⌘K 命令中心、1/2/3 栏网格自由切、每栏独立排序头、底部动态快捷键提示条。</p>
+      </div>
+      <div class="prop-meta">
+        <span class="chip">参考：<b>QSpace Pro / Marta / Raycast</b></span>
+        <span class="chip">改造成本：<b>中–高</b></span>
+        <span class="chip">适合人群：<b>剪辑 / 开发者 / 键盘党</b></span>
+      </div>
+    </div>
+
+    <div class="interact-tip">👆 可点击原型体验：点顶部「单栏 / 双栏 / 三栏」切换窗格网格、点中间「⌘K 命令与文件跳转」打开命令面板、点任意窗格观察高对比键盘焦点框。</div>
+
+    <div class="mac-window" id="win-c">
+      <!-- Ultra-thin 38pt Cockpit Toolbar -->
+      <div class="tb-c">
+        <div class="lights"><span class="light r"></span><span class="light y"></span><span class="light g"></span></div>
+        <button class="tb-btn" style="height:24px;">◧</button>
+        <div class="cmd-trigger" onclick="togglePaletteC()">
+          <span>⌘ 跳转文件夹、运行命令、切换布局…</span>
+          <span class="kbd">⌘K</span>
+        </div>
+        <div class="seg" id="c-grid-seg">
+          <button onclick="setGridC(1, this)">单栏</button>
+          <button class="active" onclick="setGridC(2, this)">双栏</button>
+          <button onclick="setGridC(3, this)">三栏</button>
+        </div>
+      </div>
+
+      <!-- Command Palette Overlay C -->
+      <div class="palette-modal" id="c-palette">
+        <div style="padding:10px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;font-size:12px;">
+          <span>🔍 输入文件名、路径或命令…</span>
+          <button class="sb-eject" onclick="togglePaletteC()">Esc</button>
+        </div>
+        <div style="padding:6px;">
+          <div class="sb-item active">🎬 布局：剪辑（yostNano ⇄ Seed） <span class="meta">布局</span></div>
+          <div class="sb-item">🔌 前往：Seed（/Volumes/Seed） <span class="meta">外置磁盘</span></div>
+          <div class="sb-item">✏️ 批量重命名 12 个项目… <span class="meta">命令</span></div>
+          <div class="sb-item">⏏ 推出磁盘：Seed <span class="meta">命令</span></div>
+        </div>
+      </div>
+
+      <div class="mac-body" style="min-height:375px;">
+        <div class="panes-c-wrap" id="c-panes-wrap">
+          <div class="pane-c active" id="c-p0" onclick="focusPaneC(0)">
+            <div class="pane-c-head">
+              <span><strong>~/Downloads</strong> <span style="opacity:.6">· 列表</span></span>
+              <span style="display:flex;gap:6px;opacity:.8;"><span>排序: 日期 ▾</span><span>🔍</span></span>
+            </div>
+            <div class="file-list">
+              <div class="frow sel"><span class="fname">🎬 DJI_0421.MP4</span><span class="fmeta">14:20</span><span class="fmeta">2.1 GB</span></div>
+              <div class="frow sel"><span class="fname">🎬 DJI_0422.MP4</span><span class="fmeta">14:22</span><span class="fmeta">1.8 GB</span></div>
+              <div class="frow"><span class="fname">📊 activity.fit</span><span class="fmeta">14:30</span><span class="fmeta">214 KB</span></div>
+              <div class="frow"><span class="fname">📁 音频素材</span><span class="fmeta">昨天</span><span class="fmeta">--</span></div>
+              <div class="frow"><span class="fname">📝 字幕.srt</span><span class="fmeta">昨天</span><span class="fmeta">18 KB</span></div>
+            </div>
+          </div>
+
+          <div class="pane-c" id="c-p1" onclick="focusPaneC(1)">
+            <div class="pane-c-head">
+              <span><strong>/Volumes/Seed/11月</strong> <span style="opacity:.6">· 分栏</span></span>
+              <span style="display:flex;gap:6px;opacity:.8;"><span>排序: 名称 ▴</span><span>🔍</span></span>
+            </div>
+            <div class="file-list">
+              <div class="frow"><span class="fname">📁 2026-11-27-海口</span><span class="fmeta">今天</span><span class="fmeta">--</span></div>
+              <div class="frow"><span class="fname">📁 2026-11-20-晨跑</span><span class="fmeta">11-20</span><span class="fmeta">--</span></div>
+              <div class="frow"><span class="fname">📁 LUT预设</span><span class="fmeta">11-05</span><span class="fmeta">--</span></div>
+              <div class="frow"><span class="fname">📁 字体库</span><span class="fmeta">10-12</span><span class="fmeta">--</span></div>
+            </div>
+          </div>
+
+          <div class="pane-c" id="c-p2" style="display:none;" onclick="focusPaneC(2)">
+            <div class="pane-c-head">
+              <span><strong>~/yostNano/成片</strong> <span style="opacity:.6">· 图标</span></span>
+              <span style="display:flex;gap:6px;opacity:.8;"><span>分组: 种类</span></span>
+            </div>
+            <div class="file-list">
+              <div class="frow"><span class="fname">🎬 EP12_终稿.mp4</span><span class="fmeta">11-26</span><span class="fmeta">640 MB</span></div>
+              <div class="frow"><span class="fname">🖼 EP12_封面.jpg</span><span class="fmeta">11-26</span><span class="fmeta">1.9 MB</span></div>
+              <div class="frow"><span class="fname">📝 发布文案.md</span><span class="fmeta">11-26</span><span class="fmeta">4 KB</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Raycast / Marta dynamic shortcut bar -->
+      <div class="statusbar">
+        <span>活动窗格 <strong id="c-active-idx" style="color:var(--green);">#1</strong> · 已选 2 项 (3.9 GB)</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span><span class="kbd">F5</span> 拷贝到右栏</span>
+          <span><span class="kbd">F6</span> 移动到右栏</span>
+          <span><span class="kbd">Space</span> 快速查看</span>
+          <span><span class="kbd">Tab</span> 切栏</span>
+          <span><span class="kbd">⌘K</span> 命令</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="feat-grid">
+      <div class="feat">
+        <h4>1. 38pt 超薄顶栏 + 居中 ⌘K 入口</h4>
+        <p>大幅缩减顶部非内容区高度，将命令面板提升为整个应用的视觉中枢（像 Raycast / VS Code），搜索、跳转、布局、推出磁盘一处搞定。</p>
+      </div>
+      <div class="feat">
+        <h4>2. 1 / 2 / 3 栏卡片式网格</h4>
+        <p>每个窗格带圆角卡片边框与高对比焦点高亮，键盘在哪一栏一目了然；需要多目录对照时可一键切三栏。</p>
+      </div>
+      <div class="feat">
+        <h4>3. 每栏独立迷你头栏</h4>
+        <p>每栏右上角自带独立的排序、分组与栏内快速过滤开关，不用先点中栏再去顶部大工具栏找菜单。</p>
+      </div>
+      <div class="feat">
+        <h4>4. 底部动态快捷键提示条</h4>
+        <p>像 Marta / Raycast 一样根据当前选区动态显示最常用的 4–5 个热键，既降低记忆门槛，又可直接鼠标点击触发。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= COMPARISON ================= -->
+  <section id="compare" style="scroll-margin-top:76px;">
+    <div class="section-head">
+      <h2>3 套方案横向对比与落地建议</h2>
+      <p>从视觉风格、空间效率、开发成本和与现有 v0.7.1 代码的契合度综合评估：</p>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:15%">维度</th>
+            <th style="width:28%">方案 A · 原生精炼流</th>
+            <th style="width:28%">方案 B · 工作区画布流</th>
+            <th style="width:29%">方案 C · 效率驾驶舱流</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>主要参考</strong></td>
+            <td>ForkLift 4 + macOS 原生访达</td>
+            <td>Bloom + Arc 浏览器</td>
+            <td>QSpace Pro + Marta + Raycast</td>
+          </tr>
+          <tr>
+            <td><strong>顶部垂直空间</strong></td>
+            <td>节省 ~24pt（精简工具栏 + 上下文胶囊）</td>
+            <td><strong>节省 ~42pt</strong>（标签与面包屑合一）</td>
+            <td><strong>节省 ~52pt</strong>（38pt 超薄驾驶舱顶栏）</td>
+          </tr>
+          <tr>
+            <td><strong>侧边栏效率</strong></td>
+            <td>可折叠分区 + 磁盘容量微条（最符合访达直觉）</td>
+            <td>2×2 置顶磁贴 + 底部一键工作区切换（最高颜值与切换速度）</td>
+            <td>极简可隐藏，重心转移到 ⌘K 命令面板</td>
+          </tr>
+          <tr>
+            <td><strong>双栏操作直觉</strong></td>
+            <td>源/目标背景区分 + 底部「拷贝到右栏 →」胶囊</td>
+            <td>标签内面包屑 + 右下角悬浮文件架气泡</td>
+            <td>卡片式高对比焦点框 + 底部 F5/F6 热键栏</td>
+          </tr>
+          <tr>
+            <td><strong>开发改造成本</strong></td>
+            <td><strong>低–中</strong>（渐进式优化，基准截图改动小）</td>
+            <td><strong>中</strong>（需重写侧边栏头部与合并标签栏）</td>
+            <td><strong>中–高</strong>（需重构多窗格容器与顶栏）</td>
+          </tr>
+          <tr>
+            <td><strong>CPU / 内存影响</strong></td>
+            <td>几乎为零（纯静态布局与样式调整）</td>
+            <td>极低（悬浮气泡按需挂载）</td>
+            <td>低（三栏开启时多 1 个目录监听）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="rec-box">
+      <h3>💡 推荐组合策略（兼顾颜值、原生感与落地速度）</h3>
+      <p>如果不想大推翻、又想让文件管家在 <strong>v0.8</strong> 肉眼可见地高级一个台阶，最稳妥的是采用<strong>「方案 A 为骨架 + 吸收方案 B 两个亮点 + 方案 C 一个细节」</strong>的混合路线：</p>
+      <ul>
+        <li><strong>取自方案 A</strong>：顶部工具栏瘦身 + 选中项上下文胶囊 + 侧边栏磁盘容量微条 + 双栏背景对比与底部「拷贝/移动到另一栏 →」快捷胶囊。</li>
+        <li><strong>取自方案 B</strong>：侧边栏顶部 <strong>2×2 置顶磁贴</strong> + 底部<strong>布局工作区切换条</strong> + 状态栏「🕒 操作足迹」可视化撤销弹窗（直接复用现有 50 步 <code>undoStack</code>）。</li>
+        <li><strong>取自方案 C</strong>：每栏右上角加一个极轻的<strong>当前排序状态小标签</strong>（点击直接切换排序），减少鼠标往返大工具栏的距离。</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script>
+  // Theme toggle
+  const htmlEl = document.documentElement;
+  const themeBtn = document.getElementById('themeToggle');
+  themeBtn.addEventListener('click', () => {
+    const isDark = htmlEl.getAttribute('data-theme') === 'dark';
+    htmlEl.setAttribute('data-theme', isDark ? 'light' : 'dark');
+    themeBtn.textContent = isDark ? '🌙 切换深色' : '☀️ 切换浅色';
+  });
+
+  // Proposal A interactions
+  function toggleSec(id) {
+    const el = document.getElementById(id);
+    el.style.display = el.style.display === 'none' ? 'block' : 'none';
+  }
+  function setActiveA(idx) {
+    document.getElementById('a-pane-0').classList.toggle('active', idx === 0);
+    document.getElementById('a-pane-1').classList.toggle('active', idx === 1);
+    document.getElementById('a-active-txt').textContent = idx === 0 ? '左栏' : '右栏';
+    const tp = document.getElementById('a-transfer-pill');
+    tp.innerHTML = idx === 0
+      ? '<button>拷贝到右栏 →</button><span style="opacity:.35">|</span><button>移动到右栏 →</button>'
+      : '<button>← 拷贝到左栏</button><span style="opacity:.35">|</span><button>← 移动到左栏</button>';
+  }
+  function selectRowA(ev, row, name) {
+    ev.stopPropagation();
+    const pane = row.closest('.pane');
+    setActiveA(pane.id === 'a-pane-0' ? 0 : 1);
+    pane.querySelectorAll('.frow').forEach(r => r.classList.remove('sel'));
+    row.classList.add('sel');
+    document.getElementById('a-prev-name').textContent = name;
+    document.getElementById('a-sel-label').textContent = '已选 1 项';
+  }
+  function switchDrawerA(tab) {
+    document.getElementById('a-tab-prev').classList.toggle('active', tab === 'prev');
+    document.getElementById('a-tab-shelf').classList.toggle('active', tab === 'shelf');
+    document.getElementById('a-drawer-prev').style.display = tab === 'prev' ? 'flex' : 'none';
+    document.getElementById('a-drawer-shelf').style.display = tab === 'shelf' ? 'flex' : 'none';
+  }
+  document.querySelectorAll('#a-view-seg button').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#a-view-seg button').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+    });
+  });
+
+  // Proposal B interactions
+  function pickPinB(el, name) {
+    document.querySelectorAll('#b-pins .pin-tile').forEach(t => t.classList.remove('active'));
+    el.classList.add('active');
+    document.getElementById('b-left-name').textContent = name;
+  }
+  function switchWsB(btn, label, left, right) {
+    document.querySelectorAll('#b-ws .ws-pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('b-ws-label').textContent = label;
+    document.getElementById('b-left-name').textContent = left;
+    document.getElementById('b-right-name').textContent = right;
+  }
+  function toggleMdB(mode, btn) {
+    document.querySelectorAll('#b-md-seg button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('b-md-render').style.display = mode === 'render' ? 'block' : 'none';
+    document.getElementById('b-md-edit').style.display = mode === 'edit' ? 'block' : 'none';
+  }
+  function toggleFootprints() {
+    document.getElementById('b-footprints').classList.toggle('open');
+  }
+
+  // Proposal C interactions
+  function setGridC(n, btn) {
+    document.querySelectorAll('#c-grid-seg button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('c-p0').style.display = 'flex';
+    document.getElementById('c-p1').style.display = n >= 2 ? 'flex' : 'none';
+    document.getElementById('c-p2').style.display = n >= 3 ? 'flex' : 'none';
+  }
+  function focusPaneC(idx) {
+    [0,1,2].forEach(i => document.getElementById('c-p' + i).classList.toggle('active', i === idx));
+    document.getElementById('c-active-idx').textContent = '#' + (idx + 1);
+  }
+  function togglePaletteC() {
+    document.getElementById('c-palette').classList.toggle('open');
+  }
+</script>
+</body>
+</html>

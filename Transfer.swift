@@ -385,12 +385,21 @@ func dragOperation(_ kind: DropKind, _ info: NSDraggingInfo) -> NSDragOperation 
 }
 
 /// 文件夹显示名缓存：路径栏、标签页标题每次刷新都要用，直接查询会走 LaunchServices 读磁盘
+private let displayNameLock = NSLock()
 private var displayNameCache: [String: String] = [:]
 func cachedDisplayName(_ path: String) -> String {
-    if let n = displayNameCache[path] { return n }
+    displayNameLock.lock()
+    if let n = displayNameCache[path] { displayNameLock.unlock(); return n }
+    displayNameLock.unlock()
     let n = FileManager.default.displayName(atPath: path)
+    displayNameLock.lock()
     if displayNameCache.count > 2000 { displayNameCache.removeAll() }
     displayNameCache[path] = n
+    displayNameLock.unlock()
     return n
 }
-func resetDisplayNames() { displayNameCache.removeAll() }
+func resetDisplayNames() {
+    displayNameLock.lock()
+    displayNameCache.removeAll()
+    displayNameLock.unlock()
+}

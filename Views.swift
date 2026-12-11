@@ -56,21 +56,75 @@ struct ContentView: View {
             Button { app.activeTab.goUp() } label: { Label("上级", systemImage: "arrow.up") }.help("上级文件夹 ⌘↑")
         }
         ToolbarItem(placement: .primaryAction) { ViewModePicker(tab: app.activeTab, chrome: app.activeTab.chrome) }
-        ToolbarItem(placement: .primaryAction) { GroupMenu(tab: app.activeTab, chrome: app.activeTab.chrome) }
+        // 把常用操作按钮收进紧凑横排（缩小图标间距，节省约 160pt 横向空间），确保窄窗口下也不会把最右侧搜索挤进 >> 隐藏
         ToolbarItem(placement: .primaryAction) {
-            Button { app.dual.toggle() } label: { Label("双栏", systemImage: app.dual ? "rectangle.split.2x1.fill" : "rectangle") }.help("单栏/双栏 ⌥⌘U")
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button { app.newFolder() } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }.help("新建文件夹 ⇧⌘N")
-            ShareButton(tab: app.activeTab, chrome: app.activeTab.chrome)
-            TagButton(tab: app.activeTab)
-            MoreMenu(tab: app.activeTab, pane: app.active)
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button { app.sizeReq = SizeReq(url: app.activeTab.path) } label: { Label("空间分析", systemImage: "chart.pie") }.help("分析当前文件夹占用空间 ⌥⌘S")
-            Button { app.showPreview.toggle() } label: { Label("预览", systemImage: "sidebar.right") }.help("预览面板 ⇧⌘P")
+            CompactToolbarActions(tab: app.activeTab, chrome: app.activeTab.chrome, pane: app.active)
         }
         ToolbarItem(placement: .primaryAction) { SearchBox(tab: app.activeTab, chrome: app.activeTab.chrome).id(app.activeTab.id) }
+    }
+}
+
+struct CompactToolbarActions: View {
+    @EnvironmentObject var app: AppState
+    let tab: TabModel
+    @ObservedObject var chrome: TabChrome
+    let pane: Int
+    @State private var showTags = false
+    var body: some View {
+        HStack(spacing: 2) {
+            Menu {
+                Toggle("使用分组", isOn: Binding(get: { chrome.groupKey != .none }, set: { tab.groupKey = $0 ? .kind : .none }))
+                Picker("分组方式", selection: Binding(get: { chrome.groupKey }, set: { tab.groupKey = $0 })) { ForEach(GroupKey.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.inline)
+                Divider()
+                Picker("排序方式", selection: Binding(get: { chrome.sortKey }, set: { tab.setSort($0, asc: tab.asc) })) { ForEach(SortKey.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.inline)
+                Picker("顺序", selection: Binding(get: { chrome.asc }, set: { tab.setSort(tab.sortKey, asc: $0) })) { Text("升序").tag(true); Text("降序").tag(false) }.pickerStyle(.inline)
+            } label: {
+                Image(systemName: "square.grid.3x1.below.line.grid.1x2").font(.system(size: 13))
+                    .frame(width: 24, height: 22).contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("分组与排序方式")
+
+            tbIcon(app.dual ? "rectangle.split.2x1.fill" : "rectangle", help: "单栏/双栏 ⌥⌘U", label: "双栏") { app.dual.toggle() }
+            tbIcon("folder.badge.plus", help: "新建文件夹 ⇧⌘N", label: "新建文件夹") { app.newFolder() }
+            tbIcon("square.and.arrow.up", help: "共享所选项目（隔空投送、邮件、信息等）", label: "共享", disabled: !chrome.hasSelection) {
+                let urls = tab.selectedURLs
+                guard !urls.isEmpty, let w = NSApp.keyWindow, let v = w.contentView else { NSSound.beep(); return }
+                let p = NSSharingServicePicker(items: urls)
+                let loc = v.convert(w.mouseLocationOutsideOfEventStream, from: nil)
+                p.show(relativeTo: NSRect(x: loc.x, y: loc.y, width: 1, height: 1), of: v, preferredEdge: .minY)
+            }
+            Button { showTags.toggle() } label: {
+                Image(systemName: "tag").font(.system(size: 13)).frame(width: 24, height: 22).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless).help("设置标签").accessibilityLabel("标签")
+            .popover(isPresented: $showTags, arrowEdge: .bottom) { TagPopover(tab: tab) }
+            .onChange(of: app.tagPopoverTick) { _ in showTags = true }
+
+            tbIcon("ellipsis.circle", help: "更多操作", label: "更多") { popMore() }
+            tbIcon("chart.pie", help: "分析当前文件夹占用空间 ⌥⌘S", label: "空间分析") { app.sizeReq = SizeReq(url: tab.path) }
+            tbIcon("sidebar.right", help: "预览面板 ⇧⌘P", label: "预览") { app.showPreview.toggle() }
+        }
+        .padding(.horizontal, 2)
+    }
+    func tbIcon(_ sym: String, help: String, label: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: sym).font(.system(size: 13)).frame(width: 24, height: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless).disabled(disabled).help(help).accessibilityLabel(label)
+    }
+    func popMore() {
+        let t = tab, a = app, p = pane
+        var e: [MEntry] = [.item("新建文件夹", nil, false, true) { a.active = p; a.newFolder() }]
+        let sel = t.selectedURLs
+        if !sel.isEmpty { e.append(.sep); e += contextSpec(app: a, tab: t, pane: p, urls: sel) }
+        e += [.sep,
+              .item(a.showPreview ? "隐藏预览" : "显示预览", nil, false, true) { a.showPreview.toggle() },
+              .item(a.showHidden ? "不显示隐藏文件" : "显示隐藏文件", nil, false, true) { a.showHidden.toggle() },
+              .item("空间分析", nil, false, true) { a.sizeReq = SizeReq(url: t.path) },
+              .item("把当前文件夹加入书签", nil, false, true) { a.addBookmark(t.path) }]
+        let m = NSMenu(); fillMenu(m, e, app: a)
+        m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 }
 
@@ -185,7 +239,7 @@ struct SearchBox: View {
             }
         }
         .padding(.horizontal, collapsed ? 6 : 8)
-        .frame(width: collapsed ? 28 : 172, height: 20)
+        .frame(width: collapsed ? 28 : 166, height: 20)
         .background(Capsule().fill(Color(nsColor: .textBackgroundColor).opacity(collapsed ? 0 : 1)))
         .overlay(Capsule().strokeBorder(focused ? accentA.opacity(0.85) : Color.primary.opacity(collapsed ? 0 : 0.16), lineWidth: 1))
         .padding(.leading, collapsed ? 0 : 2)
@@ -305,48 +359,103 @@ struct SearchToolbarAnchor: NSViewRepresentable {
 // MARK: Sidebar
 struct SidebarView: View {
     @EnvironmentObject var app: AppState
+    private let pinCols = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
     var body: some View {
-        List {
-            if !app.visiblePinnedFolders.isEmpty {
-                Section("置顶") {
-                    ForEach(app.visiblePinnedFolders) { p in
-                        pinnedRow(p)
+        VStack(spacing: 0) {
+            List {
+                if !app.visiblePinnedFolders.isEmpty {
+                    Section("置顶") {
+                        LazyVGrid(columns: pinCols, spacing: 6) {
+                            ForEach(app.visiblePinnedFolders) { p in
+                                pinnedTile(p)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 4, trailing: 6))
                     }
                 }
-            }
-            Section("个人收藏") { ForEach(app.favorites, id: \.self) { row($0, name: $0.path.hasSuffix("CloudDocs") ? "iCloud 云盘" : nil) } }
-            Section("位置") {
-                ForEach(app.volumes) { v in
-                    volumeRow(v)
+                Section("个人收藏") {
+                    ForEach(app.favorites, id: \.self) { row($0, name: $0.path.hasSuffix("CloudDocs") ? "iCloud 云盘" : nil) }
+                    trashSidebarRow
                 }
-            }
-            Section {
-                if app.bookmarks.isEmpty { Text("点 + 收藏当前文件夹").font(.caption).foregroundStyle(.secondary) }
-                ForEach(app.bookmarks, id: \.self) { u in
-                    row(u).contextMenu {
-                        Button(app.isPinned(u) ? "取消置顶" : "置顶到侧边栏") { app.togglePin(u) }
-                        Button("移除书签") { app.removeBookmark(u) }
+                Section("位置") {
+                    ForEach(app.volumes) { v in
+                        volumeRow(v)
                     }
                 }
-            } header: {
-                HStack { Text("书签"); Spacer()
-                    Button { app.addBookmark() } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("把当前文件夹加入书签")
-                }
-            }
-            if !app.layouts.isEmpty {
                 Section {
-                    ForEach(app.layouts) { l in
-                        Button { app.applyLayout(l) } label: {
+                    if app.bookmarks.isEmpty { Text("点 + 收藏当前文件夹").font(.caption).foregroundStyle(.secondary) }
+                    ForEach(app.bookmarks, id: \.self) { u in
+                        row(u).contextMenu {
+                            Button(app.isPinned(u) ? "取消置顶" : "置顶到侧边栏") { app.togglePin(u) }
+                            Button("移除书签") { app.removeBookmark(u) }
+                        }
+                    }
+                } header: {
+                    HStack { Text("书签"); Spacer()
+                        Button { app.addBookmark() } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("把当前文件夹加入书签")
+                    }
+                }
+                Section("最近访问") {
+                    ForEach(Array(app.visibleRecents.prefix(15)), id: \.self) { u in
+                        row(u).contextMenu { Button("从最近访问中移除") { app.removeRecent(u) } }
+                    }
+                }
+                Section("标签") {
+                    ForEach(app.allTags, id: \.self) { t in
+                        Button { app.activeTab.showTag(t); app.objectWillChange.send() } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: l.dual ? "rectangle.split.2x1" : "rectangle").foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(l.name).lineLimit(1)
-                                    Text(l.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                }
+                                if let c = tagColor(t) { Circle().fill(Color(nsColor: c)).frame(width: 10, height: 10) } else { Circle().stroke(Color.secondary, lineWidth: 1.2).frame(width: 10, height: 10) }
+                                Text(t).lineLimit(1)
                                 Spacer(minLength: 0)
                             }.padding(.leading, 3).contentShape(Rectangle())
                         }.buttonStyle(.plain)
-                        .help(l.summary)
+                        .fontWeight(app.activeTab.tagFilter == t ? .semibold : .regular)
+                        .help("用 Spotlight 查找带「\(t)」标签的文件")
+                    }
+                }
+                if !app.savedSearches.isEmpty {
+                    Section("已存搜索") {
+                        ForEach(app.savedSearches) { s in
+                            Button { app.runSaved(s) } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                    Text(s.name).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }.padding(.leading, 3).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            .help("\(s.text.isEmpty ? "" : "「\(s.text)」· ")\(s.scope.title)")
+                            .contextMenu {
+                                Button("重新命名…") { if let n = promptText(title: "重新命名搜索", message: "", initial: s.name), !n.isEmpty { app.renameSavedSearch(s, to: n) } }
+                                Button("移除") { app.removeSavedSearch(s) }
+                            }
+                        }
+                    }
+                }
+            }.listStyle(.sidebar)
+            if !app.layouts.isEmpty {
+                Divider()
+                workspaceBar
+            }
+        }
+    }
+    var workspaceBar: some View {
+        HStack(spacing: 5) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(app.layouts) { l in
+                        Button { app.applyLayout(l) } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: l.dual ? "rectangle.split.2x1" : "rectangle").font(.system(size: 10))
+                                Text(l.name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开布局「\(l.name)」：\(l.summary)")
                         .contextMenu {
                             Button("打开此布局") { app.applyLayout(l) }
                             Button("用当前窗口状态更新") { app.updateLayout(l) }
@@ -355,75 +464,58 @@ struct SidebarView: View {
                             Button("删除布局") { app.removeLayout(l) }
                         }
                     }
-                } header: {
-                    HStack { Text("布局"); Spacer()
-                        Button { app.promptSaveLayout() } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("把当前两栏与标签页保存为布局")
-                    }
                 }
             }
-            Section("最近访问") {
-                ForEach(Array(app.visibleRecents.prefix(15)), id: \.self) { u in
-                    row(u).contextMenu { Button("从最近访问中移除") { app.removeRecent(u) } }
-                }
+            Button { app.promptSaveLayout() } label: {
+                Image(systemName: "plus").font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
             }
-            Section("标签") {
-                ForEach(app.allTags, id: \.self) { t in
-                    Button { app.activeTab.showTag(t); app.objectWillChange.send() } label: {
-                        HStack(spacing: 8) {
-                            if let c = tagColor(t) { Circle().fill(Color(nsColor: c)).frame(width: 10, height: 10) } else { Circle().stroke(Color.secondary, lineWidth: 1.2).frame(width: 10, height: 10) }
-                            Text(t).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }.padding(.leading, 3).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    .fontWeight(app.activeTab.tagFilter == t ? .semibold : .regular)
-                    .help("用 Spotlight 查找带「\(t)」标签的文件")
-                }
-            }
-            if !app.savedSearches.isEmpty {
-                Section("已存搜索") {
-                    ForEach(app.savedSearches) { s in
-                        Button { app.runSaved(s) } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                                Text(s.name).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }.padding(.leading, 3).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        .help("\(s.text.isEmpty ? "" : "「\(s.text)」· ")\(s.scope.title)")
-                        .contextMenu {
-                            Button("重新命名…") { if let n = promptText(title: "重新命名搜索", message: "", initial: s.name), !n.isEmpty { app.renameSavedSearch(s, to: n) } }
-                            Button("移除") { app.removeSavedSearch(s) }
-                        }
-                    }
-                }
-            }
-        }.listStyle(.sidebar)
+            .buttonStyle(.plain)
+            .help("把当前两栏与标签页保存为布局")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
     }
     func volumeRow(_ v: VolumeInfo) -> some View {
         let isCur = app.activeTab.path.standardizedFileURL.path == v.url.standardizedFileURL.path
-        return HStack(spacing: 6) {
-            Button { app.go(v.url) } label: {
-                HStack(spacing: 8) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: v.url.path)).resizable().frame(width: 18, height: 18)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(v.name).lineLimit(1)
-                        Text("可用 \(fmtBytes(v.free))").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }.contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fontWeight(isCur ? .semibold : .regular)
-            .foregroundStyle(isCur ? AnyShapeStyle(accentA) : AnyShapeStyle(.primary))
-            .help(v.url.path)
-            if v.isEjectable {
-                Button { app.ejectVolume(v) } label: {
-                    Image(systemName: "eject.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+        let usedFrac: Double = v.total > 0 ? max(0, min(1, Double(v.total - v.free) / Double(v.total))) : 0
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button { app.go(v.url) } label: {
+                    HStack(spacing: 8) {
+                        Image(nsImage: ThumbCache.icon(v.url)).resizable().frame(width: 18, height: 18)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(v.name).lineLimit(1)
+                            Text("可用 \(fmtBytes(v.free))").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
-                .help("推出“\(v.name)”")
+                .buttonStyle(.plain)
+                .fontWeight(isCur ? .semibold : .regular)
+                .foregroundStyle(isCur ? AnyShapeStyle(accentA) : AnyShapeStyle(.primary))
+                .help(v.url.path)
+                if v.isEjectable {
+                    Button { app.ejectVolume(v) } label: {
+                        Image(systemName: "eject.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("推出“\(v.name)”")
+                }
+            }
+            if v.total > 0 {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.08))
+                        Capsule().fill(usedFrac > 0.85 ? AnyShapeStyle(Color.orange) : AnyShapeStyle(accentGrad))
+                            .frame(width: max(3, g.size.width * usedFrac))
+                    }
+                }
+                .frame(height: 3)
+                .padding(.leading, 26)
             }
         }
+        .padding(.vertical, 1)
         .onDrop(of: [.fileURL], delegate: FinderDrop(app: app, dir: v.url))
         .contextMenu {
             Button("打开") { app.go(v.url) }
@@ -439,20 +531,30 @@ struct SidebarView: View {
             }
         }
     }
-    func pinnedRow(_ p: PinnedFolder) -> some View {
+    func pinnedTile(_ p: PinnedFolder) -> some View {
         let u = p.url
         let isCur = app.activeTab.path.path == u.standardizedFileURL.path
         let idx = app.pinnedFolders.firstIndex(where: { $0.id == p.id }) ?? 0
         return Button { app.go(u) } label: {
-            HStack(spacing: 8) {
-                Image(nsImage: safeFolderIcon(u)).resizable().frame(width: 16, height: 16)
-                Text(p.displayName).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.tertiary)
-            }.contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(nsImage: safeFolderIcon(u)).resizable().frame(width: 15, height: 15)
+                    Spacer(minLength: 0)
+                    Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(isCur ? accentA : Color.secondary.opacity(0.45))
+                }
+                Text(p.displayName)
+                    .font(.system(size: 11, weight: isCur ? .semibold : .medium))
+                    .lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(isCur ? AnyShapeStyle(accentA) : AnyShapeStyle(.primary))
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(isCur ? accentA.opacity(0.14) : Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isCur ? accentA.opacity(0.45) : Color.primary.opacity(0.07), lineWidth: 0.7))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).fontWeight(isCur ? .semibold : .regular)
-        .foregroundStyle(isCur ? AnyShapeStyle(accentA) : AnyShapeStyle(.primary)).help(u.path)
+        .buttonStyle(.plain)
+        .help(u.path)
         .onDrop(of: [.fileURL], delegate: FinderDrop(app: app, dir: u))
         .contextMenu {
             Button("打开") { app.go(u) }
@@ -470,6 +572,28 @@ struct SidebarView: View {
             Button("取消置顶") { app.unpinFolder(u) }
         }
     }
+    var trashSidebarRow: some View {
+        let u = app.trashURL
+        let isCur = samePath(app.activeTab.path, u)
+        return Button { app.go(u) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "trash").font(.system(size: 13)).foregroundStyle(isCur ? accentA : .secondary).frame(width: 16, height: 16)
+                Text("废纸篓").lineLimit(1)
+                Spacer(minLength: 0)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).fontWeight(isCur ? .semibold : .regular)
+        .foregroundStyle(isCur ? AnyShapeStyle(accentA) : AnyShapeStyle(.primary))
+        .help("打开废纸篓（拖放文件到此可移到废纸篓）")
+        .onDrop(of: [.fileURL], delegate: TrashDrop(app: app))
+        .contextMenu {
+            Button("打开") { app.go(u) }
+            Button("在新标签页中打开") { app.openInNewTab(u) }
+            Button("在另一栏中打开") { app.openInOtherPane(u) }
+            Divider()
+            Button("清倒废纸篓…") { app.promptEmptyTrash() }
+        }
+    }
     func row(_ u: URL, name: String? = nil) -> some View {
         let isCur = app.activeTab.path.path == u.standardizedFileURL.path
         return Button { app.go(u) } label: {
@@ -482,6 +606,25 @@ struct SidebarView: View {
         .buttonStyle(.plain).fontWeight(isCur ? .semibold : .regular)
         .foregroundStyle(isCur ? AnyShapeStyle(accentA) : AnyShapeStyle(.primary)).help(u.path)
         .onDrop(of: [.fileURL], delegate: FinderDrop(app: app, dir: u))
+    }
+}
+
+/// 拖放文件到侧边栏「废纸篓」时直接移到废纸篓（走 app.trash，可 ⌘Z 撤销）
+struct TrashDrop: DropDelegate {
+    let app: AppState
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.fileURL]) }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        let urls = fileURLs(NSPasteboard(name: .drag))
+        if !urls.isEmpty { app.trash(urls); return true }
+        let ps = info.itemProviders(for: [.fileURL])
+        let group = DispatchGroup(), lock = NSLock(); var out: [URL] = []
+        for p in ps where p.canLoadObject(ofClass: URL.self) {
+            group.enter()
+            _ = p.loadObject(ofClass: URL.self) { u, _ in if let u = u, u.isFileURL { lock.lock(); out.append(u); lock.unlock() }; group.leave() }
+        }
+        group.notify(queue: .main) { if !out.isEmpty { app.trash(out) } }
+        return true
     }
 }
 
@@ -507,6 +650,13 @@ struct TabBar: View {
     let index: Int, isActive: Bool
     var body: some View {
         HStack(spacing: 4) {
+            if app.dual {
+                Circle()
+                    .fill(isActive ? AnyShapeStyle(accentB) : AnyShapeStyle(Color.secondary.opacity(0.28)))
+                    .frame(width: 6, height: 6)
+                    .padding(.leading, 8)
+                    .help(isActive ? "当前活动栏" : "点击切换为活动栏")
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { i, t in
@@ -515,10 +665,37 @@ struct TabBar: View {
                     }
                 }.padding(.horizontal, 6)
             }
+            PaneSortPill(tab: pane.tab, chrome: pane.tab.chrome, index: index)
             Button { app.active = index; app.newTab() } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("新建标签页 ⌘T").padding(.trailing, 8)
         }
         .frame(height: 30)
         .background(isActive ? accentA.opacity(0.06) : Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+struct PaneSortPill: View {
+    @EnvironmentObject var app: AppState
+    let tab: TabModel
+    @ObservedObject var chrome: TabChrome
+    let index: Int
+    var body: some View {
+        Menu {
+            Picker("排序方式", selection: Binding(get: { chrome.sortKey }, set: { app.active = index; tab.setSort($0, asc: tab.asc) })) {
+                ForEach(SortKey.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.inline)
+            Divider()
+            Picker("顺序", selection: Binding(get: { chrome.asc }, set: { app.active = index; tab.setSort(tab.sortKey, asc: $0) })) {
+                Text("升序").tag(true); Text("降序").tag(false)
+            }.pickerStyle(.inline)
+        } label: {
+            Text("\(chrome.sortKey.title) \(chrome.asc ? "▴" : "▾")")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.05)))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("快速切换当前栏的排序方式")
     }
 }
 
@@ -549,6 +726,20 @@ struct TabContent: View {
     var body: some View {
         VStack(spacing: 0) {
             if app.showPathBar || app.editingPane == index { PathBar(tab: tab, index: index) }
+            if samePath(tab.path, app.trashURL) && !tab.searchActive {
+                HStack(spacing: 8) {
+                    Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("废纸篓").font(.system(size: 12, weight: .medium))
+                    Text("共 \(tab.display.count) 个项目").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清倒") { app.promptEmptyTrash() }
+                        .controlSize(.small)
+                        .disabled(tab.display.isEmpty)
+                        .help("永久抹掉废纸篓中的所有项目")
+                }
+                .padding(.horizontal, 10).frame(height: 30)
+                .background(Color.primary.opacity(0.04))
+            }
             if tab.searchActive { SearchScopeBar(tab: tab) }
             if !tab.criteria.isEmpty { CriteriaEditor(tab: tab) }
             Divider()
@@ -845,8 +1036,10 @@ struct StatusContent: View {
     @ObservedObject var tab: TabModel
     @ObservedObject var status: OpStatus
     let dual: Bool, active: Int
+    @State private var showFootprints = false
     var body: some View {
         let sum = tab.selectionSummary
+        let _ = status.undoTick
         HStack(spacing: 10) {
             if dual { Text(active == 0 ? "左栏" : "右栏").fontWeight(.semibold).foregroundStyle(accentA) }
             Text("\(tab.display.count) 个项目")
@@ -854,6 +1047,21 @@ struct StatusContent: View {
             if let b = status.text {
                 ProgressView().controlSize(.small); Text(b)
                 Button { app.cancelOp() } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless).help("停止")
+            } else if dual && sum.count > 0 {
+                HStack(spacing: 4) {
+                    Button(active == 0 ? "拷贝到右栏 →" : "← 拷贝到左栏") { app.copyToOther(move: false) }
+                        .buttonStyle(.plain)
+                        .help("拷贝所选项目到另一栏（F5）")
+                    Text("|").foregroundStyle(.quaternary)
+                    Button(active == 0 ? "移动到右栏 →" : "← 移动到左栏") { app.copyToOther(move: true) }
+                        .buttonStyle(.plain)
+                        .help("移动所选项目到另一栏（F6）")
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(accentA)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(Capsule().fill(accentA.opacity(0.11)))
+                .overlay(Capsule().strokeBorder(accentA.opacity(0.28), lineWidth: 0.6))
             }
             Spacer()
             if tab.viewMode == .icon {
@@ -862,9 +1070,84 @@ struct StatusContent: View {
                 Image(systemName: "photo").font(.system(size: 13))
             }
             if let f = tab.freeBytes { Text("可用空间 \(fmtBytes(f))") }
+            if !app.undoStack.isEmpty || !app.redoStack.isEmpty {
+                Button { showFootprints.toggle() } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 10))
+                        Text("\(app.undoStack.count)").monospacedDigit()
+                    }
+                    .padding(.horizontal, 6).padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
+                .buttonStyle(.plain)
+                .help("操作足迹：查看并撤销/重做最近的文件操作")
+                .popover(isPresented: $showFootprints, arrowEdge: .top) {
+                    FootprintsPopover(status: status, close: { showFootprints = false }).environmentObject(app)
+                }
+            }
             ShelfStatusButton(shelf: app.shelf)
         }
         .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 24)
+    }
+}
+
+/// Bloom 风格「操作足迹」：可视化展示最近 50 步可撤销/重做记录，一键回滚。
+struct FootprintsPopover: View {
+    @EnvironmentObject var app: AppState
+    @ObservedObject var status: OpStatus
+    let close: () -> Void
+    var body: some View {
+        let _ = status.undoTick
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: "clock.arrow.circlepath").foregroundStyle(accentA)
+                Text("操作足迹").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button("撤销") { app.undo() }.controlSize(.small).disabled(app.undoStack.isEmpty).help("撤销上一步（⌥⌘Z）")
+                Button("重做") { app.redo() }.controlSize(.small).disabled(app.redoStack.isEmpty).help("重做（⌥⇧⌘Z）")
+            }
+            Divider()
+            if app.undoStack.isEmpty && app.redoStack.isEmpty {
+                Text("暂无可撤销记录").font(.caption).foregroundStyle(.secondary).padding(.vertical, 10)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if !app.undoStack.isEmpty {
+                            Text("最近操作（最新在最前）").font(.caption2).foregroundStyle(.secondary)
+                            ForEach(Array(app.undoStack.reversed().prefix(15).enumerated()), id: \.offset) { i, op in
+                                HStack(spacing: 7) {
+                                    Image(systemName: op.symbol).font(.system(size: 11)).foregroundStyle(i == 0 ? accentA : .secondary).frame(width: 14)
+                                    Text(op.summary).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                    if i == 0 {
+                                        Button("撤销") { app.undo() }.buttonStyle(.link).font(.caption)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        if !app.redoStack.isEmpty {
+                            Divider().padding(.vertical, 2)
+                            Text("可重做").font(.caption2).foregroundStyle(.secondary)
+                            ForEach(Array(app.redoStack.reversed().prefix(8).enumerated()), id: \.offset) { i, op in
+                                HStack(spacing: 7) {
+                                    Image(systemName: op.symbol).font(.system(size: 11)).foregroundStyle(.tertiary).frame(width: 14)
+                                    Text(op.summary).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                    if i == 0 {
+                                        Button("重做") { app.redo() }.buttonStyle(.link).font(.caption)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 240)
+            }
+        }
+        .padding(12)
+        .frame(width: 310)
     }
 }
 

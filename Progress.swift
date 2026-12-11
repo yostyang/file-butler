@@ -16,10 +16,24 @@ final class OpCenter: ObservableObject {
             timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
             RunLoop.main.add(timer!, forMode: .common)
         }
+        if isPanelVisible { resizePanel() }
     }
     func remove(_ p: OpProgress) {
         ops.removeAll { $0 === p }
         if ops.isEmpty { timer?.invalidate(); timer = nil; panel?.orderOut(nil) }
+        else if isPanelVisible { resizePanel() }
+    }
+    private func resizePanel() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let p = self.panel, let host = p.contentView else { return }
+            host.layoutSubtreeIfNeeded()
+            let h = max(60, host.fittingSize.height)
+            var f = p.frame
+            let dh = h - p.contentRect(forFrameRect: f).height
+            f.origin.y -= dh
+            f.size.height += dh
+            p.setFrame(f, display: true)
+        }
     }
     var isPanelVisible: Bool { panel?.isVisible == true }
     var panelWindow: NSPanel? { panel }

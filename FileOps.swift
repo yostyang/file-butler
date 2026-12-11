@@ -190,7 +190,33 @@ func freeSpace(_ u: URL) -> Int64? {
 }
 
 struct FBError: LocalizedError { let msg: String; init(_ m: String) { msg = m }; var errorDescription: String? { msg } }
-indirect enum UndoOp { case rename(URL, URL), moved([(URL, URL)]), trashed([(URL, URL)]), created([URL]), group([UndoOp]), renamedBatch([(URL, URL)]) }
+indirect enum UndoOp {
+    case rename(URL, URL), moved([(URL, URL)]), trashed([(URL, URL)]), created([URL]), group([UndoOp]), renamedBatch([(URL, URL)])
+    var summary: String {
+        switch self {
+        case .rename(let a, let b): return "重命名「\(a.lastPathComponent)」→「\(b.lastPathComponent)」"
+        case .moved(let p):
+            if p.count == 1, let x = p.first { return "移动「\(x.0.lastPathComponent)」到「\(x.1.deletingLastPathComponent().lastPathComponent)」" }
+            let dst = p.first?.1.deletingLastPathComponent().lastPathComponent ?? ""
+            return "移动 \(p.count) 个项目到「\(dst)」"
+        case .trashed(let p):
+            return p.count == 1 ? "移到废纸篓「\(p[0].0.lastPathComponent)」" : "移到废纸篓 \(p.count) 个项目"
+        case .created(let u):
+            return u.count == 1 ? "新建/拷贝「\(u[0].lastPathComponent)」" : "拷贝 \(u.count) 个项目"
+        case .renamedBatch(let p): return "批量重命名 \(p.count) 个项目"
+        case .group(let ops): return ops.last?.summary ?? "组合文件操作"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .rename, .renamedBatch: return "pencil"
+        case .moved: return "arrow.right.doc.on.clipboard"
+        case .trashed: return "trash"
+        case .created: return "doc.on.doc"
+        case .group(let ops): return ops.last?.symbol ?? "clock.arrow.circlepath"
+        }
+    }
+}
 
 // MARK: - Pure file operations (also used by --selftest)
 enum FileOps {

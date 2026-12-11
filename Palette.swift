@@ -97,6 +97,8 @@ enum PaletteEngine {
         add("前往：桌面", "desktop 桌面", "menubar.dock.rectangle", "⇧⌘D") { app.go(home.appendingPathComponent("Desktop")) }
         add("前往：下载", "downloads 下载", "arrow.down.circle", "⌥⌘L") { app.go(home.appendingPathComponent("Downloads")) }
         add("前往：应用程序", "applications 应用", "square.grid.3x3", "⇧⌘A") { app.go(URL(fileURLWithPath: "/Applications")) }
+        add("前往：废纸篓", "trash 废纸篓 垃圾", "trash") { app.go(app.trashURL) }
+        add("清倒废纸篓…", "empty trash 清倒 清理 废纸篓 垃圾", "trash.slash") { app.promptEmptyTrash() }
         return c
     }
     /// 打开面板时拍一份内存里已有的列表（不读磁盘）

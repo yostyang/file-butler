@@ -19,6 +19,8 @@ let package = Package(
                 "LICENSE",
                 "README.md",
                 "Tests",
+                "build",
+                "build-test",
                 "build.sh",
                 "docs",
                 "icon.png",

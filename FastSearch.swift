@@ -43,18 +43,45 @@ enum FastSearch {
     private static let fgp: FSGetPathFn? = dlsym(dlopen(nil, RTLD_NOW), "fsgetpath").map { unsafeBitCast($0, to: FSGetPathFn.self) }
     static var catalogSupported: Bool { sfs != nil && fgp != nil }
 
-    /// 逐卷调用 searchfs；done(ok=false) 表示不支持/出错，调用方回退 Spotlight
+    /// 逐卷调用 searchfs；对不支持 searchfs 的外接卷（如 ExFAT / NTFS）自动回退目录枚举；done(ok=false) 表示全部失败，调用方回退 Spotlight
     static func catalogSearch(query: String, showHidden: Bool, limit: Int,
+                              extraVolumes: [URL] = [],
                               isCancelled: @escaping () -> Bool,
                               onBatch: @escaping Batch, done: @escaping (Bool) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             var ok = false
-            // "/" = 系统卷（只读），"/System/Volumes/Data" = 数据卷（firmlink，用户文件都在这里）
-            for vol in ["/", "/System/Volumes/Data"] where !isCancelled() {
-                if searchVolume(vol, query: query, showHidden: showHidden, limit: limit, isCancelled: isCancelled, onBatch: onBatch) { ok = true }
+            var seen = Set<String>()
+            var vols: [String] = []
+            for p in ["/", "/System/Volumes/Data"] + extraVolumes.map({ $0.standardizedFileURL.path }) {
+                if seen.insert(p).inserted { vols.append(p) }
+            }
+            for vol in vols where !isCancelled() {
+                if searchVolume(vol, query: query, showHidden: showHidden, limit: limit, isCancelled: isCancelled, onBatch: onBatch) {
+                    ok = true
+                } else if vol.hasPrefix("/Volumes/") && !isCancelled() {
+                    // ExFAT / FAT32 / NTFS 等外接卷不支持 searchfs(2)，直接后台枚举该卷
+                    enumerateSync(root: URL(fileURLWithPath: vol), query: query, showHidden: showHidden, limit: limit, isCancelled: isCancelled, onBatch: onBatch)
+                    ok = true
+                }
             }
             done(ok)
         }
+    }
+
+    private static func enumerateSync(root: URL, query: String, showHidden: Bool, limit: Int,
+                                      isCancelled: @escaping () -> Bool, onBatch: Batch) {
+        guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+                                                   options: showHidden ? [] : [.skipsHiddenFiles]) else { return }
+        var batch: [URL] = [], found = 0, last = Date()
+        func flush() { if !batch.isEmpty { onBatch(batch); batch = []; last = Date() } }
+        for case let u as URL in e {
+            if isCancelled() || found >= limit { break }
+            if query.isEmpty || u.lastPathComponent.localizedCaseInsensitiveContains(query) {
+                batch.append(u); found += 1
+                if batch.count >= 256 || Date().timeIntervalSince(last) > 0.1 { flush() }
+            }
+        }
+        flush()
     }
 
     private static func attrlist(_ p: UnsafeMutableRawPointer, _ common: UInt32) {

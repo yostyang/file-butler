@@ -63,6 +63,7 @@ final class TabModel: ObservableObject, Identifiable {
     var title: String {
         if let t = tagFilter { return "标签：\(t)" }
         let p = viewMode == .column ? (columnChain.last ?? path) : path
+        if let app = app, samePath(p, app.trashURL) { return "废纸篓" }
         return p.path == "/" ? "/" : cachedDisplayName(p.path)
     }
     /// 路径栏显示的目标（访达行为）：分栏视图里是最深的选中项；其他视图是当前文件夹 + 单个选中项。
@@ -288,11 +289,12 @@ final class TabModel: ObservableObject, Identifiable {
                 guard let self = self, tok == self.searchToken else { return }
                 self.searching = false; self.recompute() } })
     }
-    /// 快速路径 2：整台 Mac 名称搜索——searchfs(2) 扫 APFS 卷宗目录；不支持/出错回退 Spotlight
+    /// 快速路径 2：整台 Mac 名称搜索——searchfs(2) 扫 APFS 卷宗目录（含外接磁盘）；不支持/出错回退 Spotlight
     private func startCatalogSearch() {
         let q = searchText, hidden = app?.showHidden ?? false, tok = searchToken
+        let extVols = app?.volumes.filter { $0.url.path != "/" }.map { $0.url } ?? []
         searchResults = []
-        FastSearch.catalogSearch(query: q, showHidden: hidden, limit: 2000, isCancelled: { [weak self] in self?.searchToken != tok },
+        FastSearch.catalogSearch(query: q, showHidden: hidden, limit: 2000, extraVolumes: extVols, isCancelled: { [weak self] in self?.searchToken != tok },
             onBatch: { [weak self] urls in
                 let its = urls.map(makeItem).filter {
                     $0.name.localizedCaseInsensitiveContains(q) && (self?.clientMatch($0) ?? false)
@@ -364,7 +366,10 @@ final class TabModel: ObservableObject, Identifiable {
     }
 }
 
-final class OpStatus: ObservableObject { @Published var text: String? }
+final class OpStatus: ObservableObject {
+    @Published var text: String?
+    @Published var undoTick = 0
+}
 final class TabChrome: ObservableObject {
     @Published var viewMode: ViewMode = .list
     @Published var groupKey: GroupKey = .none

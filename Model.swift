@@ -138,14 +138,19 @@ final class AppState: ObservableObject {
     var cutChangeCount = -1
     var ownClip: (Int, [URL])?
     let favorites: [URL]
+    let trashURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").standardizedFileURL
     let fm = FileManager.default
     private let volumesWatcher = FolderWatcher()
     private var volumeRefreshGen = 0
     private var daSession: DASession?
+    private var wsObservers: [NSObjectProtocol] = []
+    private var ncObservers: [NSObjectProtocol] = []
 
     deinit {
         volumesWatcher.stop()
         if let s = daSession { DASessionSetDispatchQueue(s, nil) }
+        for o in wsObservers { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        for o in ncObservers { NotificationCenter.default.removeObserver(o) }
     }
 
     init() {
@@ -178,11 +183,11 @@ final class AppState: ObservableObject {
         refreshVolumes()
         let nc = NSWorkspace.shared.notificationCenter
         for n in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
-            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.scheduleVolumeRefresh() }
+            wsObservers.append(nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.scheduleVolumeRefresh() })
         }
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        ncObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.refreshVolumes()
-        }
+        })
         // 同时用 FSEvents 监听 /Volumes + DiskArbitration 监听底层磁盘挂载/卸载/卷路径变更：
         // 兼容慢速 fsck 后挂载的 U 盘/移动固态、第三方 NTFS 驱动（Tuxera / Paragon / macFUSE / Mounty）及 DiskArbitration 挂载
         volumesWatcher.roots = { ["/Volumes"] }
@@ -217,6 +222,7 @@ final class AppState: ObservableObject {
         undoStack.append(op)
         if undoStack.count > Self.maxUndoDepth { undoStack.removeFirst(undoStack.count - Self.maxUndoDepth) }
         redoStack.removeAll()
+        status.undoTick += 1
     }
 
     func touch() { objectWillChange.send(); saveState() }
@@ -666,8 +672,18 @@ final class AppState: ObservableObject {
         return true
     }
 
-    // MARK: 后台操作队列：所有耗时的文件操作都在这里串行执行，主线程只更新界面
+    // MARK: 后台操作队列：不同目标文件夹的拷贝/移动可并发执行（与访达一致）；同一目标文件夹串行避免同名冲突竞态
     let opQueue = DispatchQueue(label: "filebutler.ops", qos: .userInitiated)
+    private let destQueuesLock = NSLock()
+    private var destQueues: [String: DispatchQueue] = [:]
+    private func queueForDestination(_ dir: URL) -> DispatchQueue {
+        let key = dir.standardizedFileURL.realFileURL.path
+        destQueuesLock.lock(); defer { destQueuesLock.unlock() }
+        if let q = destQueues[key] { return q }
+        let q = DispatchQueue(label: "filebutler.ops.dest.\(destQueues.count)", qos: .userInitiated)
+        destQueues[key] = q
+        return q
+    }
     var progress: OpProgress?
     /// 最近一次后台文件操作（不含界面刷新）用时，测试报告用
     var lastOpMs: Double = 0
@@ -692,7 +708,8 @@ final class AppState: ObservableObject {
         progressTimer?.invalidate()
         progressTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
             guard let self = self, let p = self.progress else { return }
-            var t = "正在\(p.verb) \(min(p.done + 1, p.total))/\(p.total) 项…"
+            let nOps = self.center.ops.count
+            var t = nOps > 1 ? "正在\(p.verb)（共 \(nOps) 个任务）…" : "正在\(p.verb) \(min(p.done + 1, p.total))/\(p.total) 项…"
             let bt = p.bytesTotal
             if bt > 0 { t += " \(min(100, Int(Double(p.bytesDone) * 100 / Double(bt))))%" }
             if self.busyText != t { self.busyText = t }
@@ -777,7 +794,7 @@ final class AppState: ObservableObject {
         guard !urls.isEmpty else { return }
         let p = beginOp(mode == .move ? "移动" : "拷贝", count: urls.count, kind: (mode == .move || (mode == .auto && sameVolume(urls[0], dir))) ? .move : .copy, first: urls[0].lastPathComponent, dest: dir.lastPathComponent)
         let srcDirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
-        opQueue.async { [weak self] in
+        queueForDestination(dir).async { [weak self] in
             let r = FileOps.transfer(urls, to: dir, mode: mode, progress: p, resolve: { n, mv in self?.askConflict(n, move: mv, multi: p.conflictsLeft > 1) ?? (.stop, false) })
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -796,8 +813,8 @@ final class AppState: ObservableObject {
             }
         }
     }
-    func trash(_ urls: [URL]) {
-        guard !urls.isEmpty else { NSSound.beep(); return }
+    func trash(_ urls: [URL], done: ((Bool) -> Void)? = nil) {
+        guard !urls.isEmpty else { NSSound.beep(); done?(false); return }
         let p = beginOp("移到废纸篓", count: urls.count, kind: .trash, first: urls[0].lastPathComponent)
         let dirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
         opQueue.async {
@@ -806,8 +823,52 @@ final class AppState: ObservableObject {
                 self.endOp(p)
                 if !r.done.isEmpty { self.recordUndo(.trashed(r.done)) }
                 self.removeFromLists(r.done.map { $0.0 })
-                self.reload(dirs: dirs)
+                self.reload(dirs: dirs + [self.trashURL])
                 if !r.errs.isEmpty { self.showError("无法移到废纸篓", r.errs.joined(separator: "\n"), fda: r.perm) }
+                done?(!r.done.isEmpty)
+            }
+        }
+    }
+    /// 弹出访达样式确认框后清倒废纸篓（~/.Trash 及已挂载外置盘当前用户的 .Trashes/<uid>）
+    func promptEmptyTrash() {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "确定要永久抹掉废纸篓里的项目吗？"
+        a.informativeText = "此操作无法撤销。"
+        a.addButton(withTitle: "清倒废纸篓")
+        a.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        emptyTrash()
+    }
+    func emptyTrash() {
+        let uid = String(getuid())
+        var trashDirs = [trashURL]
+        for v in volumes where v.url.path.hasPrefix("/Volumes/") {
+            let extTrash = v.url.appendingPathComponent(".Trashes").appendingPathComponent(uid)
+            if fm.fileExists(atPath: extTrash.path) { trashDirs.append(extTrash) }
+        }
+        var targets: [URL] = []
+        for d in trashDirs {
+            if let list = try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: nil, options: []) {
+                targets += list
+            }
+        }
+        guard !targets.isEmpty else { return }
+        let p = beginOp("清倒废纸篓", count: targets.count, kind: .trash, first: targets[0].lastPathComponent)
+        opQueue.async {
+            p.markRunning()
+            var errs: [String] = [], perm = false
+            for u in targets {
+                if p.isCancelled { break }
+                defer { p.step() }
+                do { try FileManager.default.removeItem(at: u) }
+                catch { errs.append("「\(u.lastPathComponent)」：\(error.localizedDescription)"); perm = perm || isPermissionError(error) }
+            }
+            DispatchQueue.main.async {
+                self.endOp(p)
+                self.reload(dirs: [self.trashURL])
+                self.scheduleVolumeRefresh()
+                if !errs.isEmpty { self.showError("部分项目无法清倒", errs.joined(separator: "\n"), fda: perm) }
             }
         }
     }
@@ -996,6 +1057,7 @@ final class AppState: ObservableObject {
                     self.shelfFollowUndo(op)
                     if case .renamedBatch(let pairs) = op { self.remapSelection(pairs.map { ($0.1, $0.0) }) }
                 }
+                self.status.undoTick += 1
                 self.reloadVisible()
             }
         }

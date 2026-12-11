@@ -18,7 +18,12 @@ final class SizeScanner: ObservableObject {
     @Published var largestURL: URL?
     @Published var largestSize: Int64 = 0
     @Published var wasCancelled = false
-    private var cancelled = false
+    private let cancelLock = NSLock()
+    private var _cancelled = false
+    private var cancelled: Bool {
+        get { cancelLock.lock(); defer { cancelLock.unlock() }; return _cancelled }
+        set { cancelLock.lock(); _cancelled = newValue; cancelLock.unlock() }
+    }
     static let skip: Set<String> = ["/System/Volumes", "/Volumes", "/dev", "/private/var/vm", "/net", "/home"]
 
     func cancel() { cancelled = true }
@@ -28,14 +33,16 @@ final class SizeScanner: ObservableObject {
             var count = 0, bytes: Int64 = 0, lastTick = Date()
             var largest: (URL, Int64)?
             let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+            let keySet = Set(keys)
             func scan(_ u: URL, _ parent: SizeNode?) -> SizeNode {
                 let node = SizeNode(url: u, name: u.lastPathComponent.isEmpty ? u.path : u.lastPathComponent, isDir: true); node.parent = parent
                 if self.cancelled || (parent != nil && SizeScanner.skip.contains(u.path)) { return node }
                 guard let list = try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: keys, options: []) else { return node }
                 var files: [SizeNode] = []
-                for c in list {
+                for var c in list {
                     if self.cancelled { break }
-                    let v = try? c.resourceValues(forKeys: Set(keys))
+                    let v = try? c.resourceValues(forKeys: keySet)
+                    c.removeAllCachedResourceValues()
                     if v?.isSymbolicLink == true { continue }
                     if v?.isDirectory == true {
                         let ch = scan(c, node); node.size += ch.size; node.files += ch.files; node.children.append(ch)
@@ -193,13 +200,13 @@ struct SizeAnalysisView: View {
     }
 
     func trash(_ c: SizeNode) {
-        let before = app.undoStack.count
-        app.trash([c.url])
-        guard app.undoStack.count > before, let p = c.parent else { return }
-        p.children.removeAll { $0 === c }
-        var a: SizeNode? = p
-        while let x = a { x.size -= c.size; x.files -= c.files; a = x.parent }
-        rev += 1
+        app.trash([c.url]) { ok in
+            guard ok, let p = c.parent else { return }
+            p.children.removeAll { $0 === c }
+            var a: SizeNode? = p
+            while let x = a { x.size -= c.size; x.files -= c.files; a = x.parent }
+            rev += 1
+        }
     }
 }
 

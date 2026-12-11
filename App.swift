@@ -82,6 +82,7 @@ struct FileButlerApp: App {
                 Button("桌面") { app.go(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")) }.keyboardShortcut("d", modifiers: [.command, .shift])
                 Button("下载") { app.go(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) }.keyboardShortcut("l", modifiers: [.command, .option])
                 Button("应用程序") { app.go(URL(fileURLWithPath: "/Applications")) }.keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("废纸篓") { app.go(app.trashURL) }
                 Divider()
                 Button("切换左右栏") { app.switchPane() }
                 Divider()

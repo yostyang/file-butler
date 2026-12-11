@@ -304,5 +304,36 @@ extension SelfTest {
         app.pinnedFolders = []
         app.volumes = savedVols
         try? fm.removeItem(at: fakeVolRoot)
+
+        // v0.7.2 自测：旋转替换保留访达标签、操作足迹文案、分栏缓存清理
+        let rotFile = root.appendingPathComponent("rot-tag.txt")
+        let rotTmp = root.appendingPathComponent(".rot-tmp.txt")
+        try? "old".write(to: rotFile, atomically: true, encoding: .utf8)
+        try? "new".write(to: rotTmp, atomically: true, encoding: .utf8)
+        try? FileOps.setTags(rotFile, ["蓝色"])
+        if let _ = try? QuickActions.swapIn(rotTmp, for: rotFile) {
+            let keptTags = FileOps.readTags(rotFile)
+            check("快速操作：swapIn 替换后保留原文件访达标签", keptTags.contains("蓝色"), "\(keptTags)")
+            if let t = QuickActions.lastTrashed, t.path.contains("/.Trash") { try? fm.removeItem(at: t) }
+        } else {
+            check("快速操作：swapIn 替换后保留原文件访达标签", false, "swapIn 失败")
+        }
+        try? fm.removeItem(at: rotFile)
+        let u1 = URL(fileURLWithPath: "/tmp/a.txt"), u2 = URL(fileURLWithPath: "/tmp/b.txt")
+        check("操作足迹：UndoOp 摘要文案与图标可读",
+              UndoOp.rename(u1, u2).summary.contains("a.txt") && UndoOp.renamedBatch([(u1, u2)]).summary.contains("批量重命名 1"),
+              UndoOp.rename(u1, u2).summary)
+        let cl = ColumnLoader()
+        cl.lists = ["/a": [], "/b": [], "/c": []]
+        cl.prune(keeping: ["/b"])
+        check("分栏缓存：离开分栏链后释放旧目录缓存", cl.lists.count == 1 && cl.lists["/b"] != nil, "\(cl.lists.keys.sorted())")
+        check("缩略图类型识别：MP4/MOV/LRF/图片/PDF 显示封面，普通文本与压缩包不生成缩略图",
+              isVisualThumbFile(URL(fileURLWithPath: "/tmp/DJI_0001.MP4")) &&
+              isVisualThumbFile(URL(fileURLWithPath: "/tmp/DJI_0001.LRF")) &&
+              isVisualThumbFile(URL(fileURLWithPath: "/tmp/a.mov")) &&
+              isVisualThumbFile(URL(fileURLWithPath: "/tmp/b.heic")) &&
+              isVisualThumbFile(URL(fileURLWithPath: "/tmp/c.pdf")) &&
+              !isVisualThumbFile(URL(fileURLWithPath: "/tmp/d.txt")) &&
+              !isVisualThumbFile(URL(fileURLWithPath: "/tmp/e.zip")))
     }
 }
