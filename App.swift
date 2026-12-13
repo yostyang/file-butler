@@ -60,6 +60,7 @@ struct FileButlerApp: App {
                 Button("移动到另一栏") { app.copyToOther(move: true) }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(UInt32(NSF6FunctionKey))!)), modifiers: [])
                 Divider()
                 Button("空间分析") { app.sizeReq = SizeReq(url: app.activeTab.path) }.keyboardShortcut("s", modifiers: [.command, .option])
+                Button("在终端中打开") { app.openInTerminal(app.activeTab.path) }
                 Button(app.isPinned(app.activeTab.path) ? "取消置顶当前文件夹" : "置顶当前文件夹") { app.togglePin() }
                 Button("把当前文件夹加入书签") { app.addBookmark() }.keyboardShortcut("b", modifiers: [.command, .shift])
                 Divider()

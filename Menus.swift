@@ -65,6 +65,7 @@ func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: UR
         m.append(.sep)
         m.append(.sub("文件管家", [
             .item("在访达中显示", nil, false, true) { NSWorkspace.shared.activateFileViewerSelecting([dir]) },
+            .item("在终端中打开", nil, false, true) { app.openInTerminal(dir) },
             .item("拷贝路径", nil, false, true) { copyPaths([dir]) },
             .item(app.isPinned(dir) ? "取消置顶" : "置顶到侧边栏", nil, false, true) { app.togglePin(dir) },
             .item("加入书签", nil, false, true) { app.addBookmark(dir) },
@@ -113,10 +114,15 @@ func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: UR
         extra.append(.item("拷贝到另一栏", sym("arrow.right.doc.on.clipboard"), false, true) { app.transfer(urls, to: other, mode: .copy) })
         extra.append(.item("移动到另一栏", sym("arrow.right.square"), false, true) { app.transfer(urls, to: other, mode: .move) })
     }
+    let imgURLs = urls.filter { isImageFile($0) }
+    if !imgURLs.isEmpty {
+        extra.append(.item(imgURLs.count == 1 ? "图片处理（转格式/改尺寸/翻转）…" : "批量处理 \(imgURLs.count) 张图片…", sym("photo.stack"), false, true) { app.beginImageBatch(imgURLs) })
+    }
     if one, items[0].isDir {
         let pinned = app.isPinned(urls[0])
         extra.append(.item(pinned ? "取消置顶" : "置顶到侧边栏", sym(pinned ? "pin.slash" : "pin"), false, true) { app.togglePin(urls[0]) })
         extra.append(.item("加入书签", sym("bookmark"), false, true) { app.addBookmark(urls[0]) })
+        extra.append(.item("在终端中打开", sym("terminal"), false, true) { app.openInTerminal(urls[0]) })
         extra.append(.item("空间分析", sym("chart.pie"), false, true) { app.sizeReq = SizeReq(url: urls[0]) })
     }
     m += extra

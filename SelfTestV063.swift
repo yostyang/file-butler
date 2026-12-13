@@ -335,5 +335,68 @@ extension SelfTest {
               isVisualThumbFile(URL(fileURLWithPath: "/tmp/c.pdf")) &&
               !isVisualThumbFile(URL(fileURLWithPath: "/tmp/d.txt")) &&
               !isVisualThumbFile(URL(fileURLWithPath: "/tmp/e.zip")))
+
+        // ===== v0.8 自测：富预览（代码高亮/Markdown/CSV/ZIP）、图片批处理、重复文件检测 =====
+        let V8 = root.appendingPathComponent("v08")
+        try? fm.removeItem(at: V8)
+        try? fm.createDirectory(at: V8, withIntermediateDirectories: true)
+        check("富预览类型识别：Markdown / CSV / ZIP / 代码与配置文件",
+              RichPreviewKind.detect(URL(fileURLWithPath: "/tmp/a.md")) == .markdown &&
+              RichPreviewKind.detect(URL(fileURLWithPath: "/tmp/a.csv")) == .csv(",") &&
+              RichPreviewKind.detect(URL(fileURLWithPath: "/tmp/a.zip")) == .zip &&
+              RichPreviewKind.detect(URL(fileURLWithPath: "/tmp/App.swift")) == .code("swift") &&
+              RichPreviewKind.detect(URL(fileURLWithPath: "/tmp/Makefile")) == .code("shell"))
+        let hi = CodeHighlighter.highlight("let x = \"hello\" // note", lang: "swift")
+        check("代码语法高亮：输出带颜色属性且保留原文", hi.string == "let x = \"hello\" // note" && hi.attribute(.foregroundColor, at: 0, effectiveRange: nil) != nil)
+        let mdBlocks = parseMarkdownBlocks("# 标题\n\n- 列表项\n\n```swift\nlet a = 1\n```\n")
+        check("Markdown 块解析：标题、列表、代码块", mdBlocks.count == 3, "\(mdBlocks.count) 块")
+        let csvRows = parseCSV("name,note\n\"张三\",\"a,b\"\n李四,ok\n")
+        check("CSV 解析：正确处理含逗号的引号字段", csvRows.count == 3 && csvRows[1] == ["张三", "a,b"], "\(csvRows)")
+        // ZIP 免解压内容列表
+        let zFile = V8.appendingPathComponent("hello.txt")
+        try? "hello-zip-content".write(to: zFile, atomically: true, encoding: .utf8)
+        if let zipURL = try? FileOps.zip([zFile]) {
+            let zRes = listZipEntries(zipURL)
+            check("ZIP 免解压预览：列出压缩包内文件与大小", zRes.totalFiles >= 1 && zRes.entries.contains(where: { $0.name.hasSuffix("hello.txt") }), "\(zRes.entries.map { $0.name })")
+        } else {
+            check("ZIP 免解压预览：列出压缩包内文件与大小", false, "创建测试 zip 失败")
+        }
+        // 图片批量处理：转格式 + 缩放 + 水平翻转，保留原图
+        let srcPNG = V8.appendingPathComponent("sample.png")
+        if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 200, pixelsHigh: 100, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSColor.systemBlue.setFill(); NSRect(x: 0, y: 0, width: 200, height: 100).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            try? rep.representation(using: .png, properties: [:])?.write(to: srcPNG)
+        }
+        var imgOpt = ImageBatchOptions()
+        imgOpt.format = .jpeg; imgOpt.resizeMode = .percent; imgOpt.percent = 50; imgOpt.transform = .flipH
+        let imgRes = ImageBatchProcessor.process([srcPNG], options: imgOpt)
+        let outJPG = imgRes.created.first
+        let outDims = outJPG.flatMap { mediaInfo($0).dims }
+        check("图片批量处理：PNG → JPEG + 50% 缩放 + 翻转，生成新文件并保留原图",
+              imgRes.errs.isEmpty && outJPG?.pathExtension.lowercased() == "jpg" && fm.fileExists(atPath: srcPNG.path) && outDims == "100 × 50",
+              "out=\(outJPG?.lastPathComponent ?? "nil") dims=\(outDims ?? "nil") errs=\(imgRes.errs)")
+        // 重复文件检测：内容完全一致的大于 4KB 文件归入同一组，同大小不同内容不误报
+        let dupDataA = Data(repeating: 0x41, count: 16384)
+        let dupDataB = Data(repeating: 0x42, count: 16384)
+        let d1 = V8.appendingPathComponent("dup1.bin"), d2 = V8.appendingPathComponent("dup2.bin"), d3 = V8.appendingPathComponent("diff.bin")
+        try? dupDataA.write(to: d1); try? dupDataA.write(to: d2); try? dupDataB.write(to: d3)
+        let dupGroups = findDuplicateGroups([16384: [d1, d2, d3]], isCancelled: { false })
+        check("重复文件检测：准确检出同内容重复文件且不误报同大小不同内容",
+              dupGroups.count == 1 && dupGroups[0].urls.count == 2 && dupGroups[0].reclaimable == 16384,
+              "groups=\(dupGroups.count) urls=\(dupGroups.first?.urls.map { $0.lastPathComponent } ?? [])")
+        // 废纸篓合并读取：主盘 ~/.Trash 与外置盘 .Trashes/<uid> 合并列出
+        let tMain = V8.appendingPathComponent("TrashMain"), tExt = V8.appendingPathComponent("TrashExt")
+        try? fm.createDirectory(at: tMain, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: tExt, withIntermediateDirectories: true)
+        try? "a".write(to: tMain.appendingPathComponent("local.txt"), atomically: true, encoding: .utf8)
+        try? "b".write(to: tExt.appendingPathComponent("ssd_clip.mp4"), atomically: true, encoding: .utf8)
+        let mergedTrash = loadMergedTrash(primary: tMain, extraDirs: [tExt], hidden: false)
+        let mergedNames = Set(mergedTrash.items.map { $0.name })
+        check("废纸篓合并视图：同时显示本机与外置盘废纸篓里的已删文件",
+              mergedTrash.err == nil && mergedNames == ["local.txt", "ssd_clip.mp4"],
+              "\(mergedNames.sorted())")
+        try? fm.removeItem(at: V8)
     }
 }

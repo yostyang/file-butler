@@ -34,6 +34,7 @@ struct ContentView: View {
         .onAppear { RightClick.install(app) }
         .sheet(item: $app.renameReq, onDismiss: { app.focusActiveTable() }) { r in RenameSheet(url: r.url).environmentObject(app) }
         .sheet(item: $app.sizeReq, onDismiss: { app.focusActiveTable() }) { r in SizeAnalysisView(rootURL: r.url).environmentObject(app) }
+        .sheet(item: $app.imageBatchReq, onDismiss: { app.focusActiveTable() }) { r in ImageBatchSheet(urls: r.urls).environmentObject(app) }
         .alert(app.alert?.title ?? "", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             if app.alert?.fda == true { Button("打开完全磁盘访问权限设置") { NSWorkspace.shared.open(fdaURL) } }
             Button("好", role: .cancel) {}

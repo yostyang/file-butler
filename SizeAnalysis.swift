@@ -1,5 +1,91 @@
 import SwiftUI
 import AppKit
+import CryptoKit
+import UniformTypeIdentifiers
+
+struct FileTypeStat: Identifiable {
+    let id: String
+    let name: String
+    let symbol: String
+    let bytes: Int64
+    let count: Int
+}
+
+struct DuplicateGroup: Identifiable {
+    let id: String
+    let size: Int64
+    var urls: [URL]
+    var reclaimable: Int64 { size * Int64(max(0, urls.count - 1)) }
+}
+
+func fileCategory(for u: URL) -> (String, String) {
+    let ext = u.pathExtension.lowercased()
+    if ext == "lrf" { return ("视频", "film") }
+    if ext == "zip" || ext == "rar" || ext == "7z" || ext == "tar" || ext == "gz" || ext == "dmg" || ext == "pkg" { return ("压缩包与镜像", "doc.zipper") }
+    if RichPreviewKind.codeExts[ext] != nil { return ("代码与配置", "chevron.left.forwardslash.chevron.right") }
+    if let t = UTType(filenameExtension: ext) {
+        if t.conforms(to: .movie) || t.conforms(to: .video) { return ("视频", "film") }
+        if t.conforms(to: .image) { return ("图片", "photo") }
+        if t.conforms(to: .audio) { return ("音频", "waveform") }
+        if t.conforms(to: .pdf) || t.conforms(to: .text) || t.conforms(to: .spreadsheet) || t.conforms(to: .presentation) { return ("文稿与 PDF", "doc.text") }
+    }
+    return ("其他", "doc")
+}
+
+/// 头部 4KB + 尾部 4KB 抽样哈希：极速排除不同内容的大文件
+func quickSampleHash(_ u: URL, fileSize: Int64) -> String? {
+    guard let fh = try? FileHandle(forReadingFrom: u) else { return nil }
+    defer { try? fh.close() }
+    var h = SHA256()
+    let head = fh.readData(ofLength: 4096)
+    h.update(data: head)
+    if fileSize > 8192 {
+        try? fh.seek(toOffset: UInt64(fileSize - 4096))
+        let tail = fh.readData(ofLength: 4096)
+        h.update(data: tail)
+    }
+    return h.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+/// 流式全文件 SHA-256（64KB 分块，大视频不占内存）
+func fullFileSHA256(_ u: URL, isCancelled: () -> Bool) -> String? {
+    guard let fh = try? FileHandle(forReadingFrom: u) else { return nil }
+    defer { try? fh.close() }
+    var h = SHA256()
+    while true {
+        if isCancelled() { return nil }
+        let chunk = fh.readData(ofLength: 64 * 1024)
+        if chunk.isEmpty { break }
+        h.update(data: chunk)
+    }
+    return h.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+/// 两阶段重复文件检测：同大小 → 头尾 4KB 抽样 → 全文件 SHA-256
+func findDuplicateGroups(_ bySize: [Int64: [URL]], isCancelled: () -> Bool) -> [DuplicateGroup] {
+    let candidates = bySize.filter { $0.key >= 4096 && $0.value.count >= 2 }
+        .sorted { ($0.key * Int64($0.value.count - 1)) > ($1.key * Int64($1.value.count - 1)) }
+    var out: [DuplicateGroup] = []
+    for (sz, urls) in candidates {
+        if isCancelled() { break }
+        var bySample: [String: [URL]] = [:]
+        for u in urls {
+            if isCancelled() { return out }
+            if let s = quickSampleHash(u, fileSize: sz) { bySample[s, default: []].append(u) }
+        }
+        for (_, sampleGroup) in bySample where sampleGroup.count >= 2 {
+            var byFull: [String: [URL]] = [:]
+            for u in sampleGroup {
+                if isCancelled() { return out }
+                if let f = fullFileSHA256(u, isCancelled: isCancelled) { byFull[f, default: []].append(u) }
+            }
+            for (digest, dupURLs) in byFull where dupURLs.count >= 2 {
+                out.append(DuplicateGroup(id: digest, size: sz, urls: dupURLs.sorted { $0.path < $1.path }))
+            }
+        }
+    }
+    return out.sorted { $0.reclaimable > $1.reclaimable }
+}
 
 final class SizeNode: Identifiable {
     let id = UUID(); let url: URL; let name: String; let isDir: Bool
@@ -18,6 +104,11 @@ final class SizeScanner: ObservableObject {
     @Published var largestURL: URL?
     @Published var largestSize: Int64 = 0
     @Published var wasCancelled = false
+    @Published var typeBreakdown: [FileTypeStat] = []
+    @Published var duplicates: [DuplicateGroup] = []
+    @Published var scanningDuplicates = false
+    @Published var duplicatesScanned = false
+    private var filesBySize: [Int64: [URL]] = [:]
     private let cancelLock = NSLock()
     private var _cancelled = false
     private var cancelled: Bool {
@@ -29,9 +120,12 @@ final class SizeScanner: ObservableObject {
     func cancel() { cancelled = true }
     func start(_ url: URL) {
         cancelled = false; scanning = true; root = nil; scannedFiles = 0; scannedBytes = 0; wasCancelled = false
+        typeBreakdown = []; duplicates = []; scanningDuplicates = false; duplicatesScanned = false; filesBySize = [:]
         DispatchQueue.global(qos: .userInitiated).async {
             var count = 0, bytes: Int64 = 0, lastTick = Date()
             var largest: (URL, Int64)?
+            var catStats: [String: (symbol: String, bytes: Int64, count: Int)] = [:]
+            var bySize: [Int64: [URL]] = [:]
             let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
             let keySet = Set(keys)
             func scan(_ u: URL, _ parent: SizeNode?) -> SizeNode {
@@ -51,6 +145,12 @@ final class SizeScanner: ObservableObject {
                         let f = SizeNode(url: c, name: c.lastPathComponent, isDir: false); f.size = s; f.files = 1; f.parent = node
                         files.append(f); node.size += s; node.files += 1; count += 1; bytes += s
                         if s > (largest?.1 ?? -1) { largest = (c, s) }
+                        let cat = fileCategory(for: c)
+                        var prev = catStats[cat.0] ?? (cat.1, 0, 0)
+                        prev.bytes += s; prev.count += 1
+                        catStats[cat.0] = prev
+                        let logicalSize = Int64(v?.fileSize ?? 0)
+                        if logicalSize >= 4096 { bySize[logicalSize, default: []].append(c) }
                     }
                 }
                 files.sort { $0.size > $1.size }
@@ -69,10 +169,28 @@ final class SizeScanner: ObservableObject {
                 return node
             }
             let r = scan(url, nil)
+            let stats = catStats.map { FileTypeStat(id: $0.key, name: $0.key, symbol: $0.value.symbol, bytes: $0.value.bytes, count: $0.value.count) }
+                .sorted { $0.bytes > $1.bytes }
             DispatchQueue.main.async {
                 self.wasCancelled = self.cancelled; self.scanning = false; self.root = r
                 self.scannedFiles = count; self.scannedBytes = bytes
                 self.largestURL = largest?.0; self.largestSize = largest?.1 ?? 0
+                self.typeBreakdown = stats
+                self.filesBySize = bySize
+            }
+        }
+    }
+    func scanDuplicates() {
+        guard !scanningDuplicates else { return }
+        let snap = filesBySize
+        cancelled = false
+        scanningDuplicates = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = findDuplicateGroups(snap, isCancelled: { self.cancelled })
+            DispatchQueue.main.async {
+                self.duplicates = found
+                self.scanningDuplicates = false
+                self.duplicatesScanned = true
             }
         }
     }
@@ -84,12 +202,14 @@ let sizePalette: [Color] = [Color(red: 0.42, green: 0.36, blue: 0.98), Color(red
 func colorFor(_ n: SizeNode, _ i: Int) -> Color { n.isDir ? sizePalette[i % sizePalette.count] : Color.gray.opacity(0.55) }
 
 struct SizeAnalysisView: View {
+    enum Tab: String, CaseIterable { case folders = "文件夹占用", types = "按类型", duplicates = "重复文件" }
     let rootURL: URL
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) var dismiss
     @StateObject var scanner = SizeScanner()
     @State var current: SizeNode?
     @State var rev = 0
+    @State var tab: Tab = .folders
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,8 +220,19 @@ struct SizeAnalysisView: View {
                     Text(rootURL.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
+                if scanner.root != nil && !scanner.scanning {
+                    Picker("", selection: $tab) {
+                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                    .onChange(of: tab) { newTab in
+                        if newTab == .duplicates && !scanner.duplicatesScanned && !scanner.scanningDuplicates {
+                            scanner.scanDuplicates()
+                        }
+                    }
+                }
                 if scanner.scanning { Button("取消扫描") { scanner.cancel() } }
-                else { Button("重新扫描") { current = nil; scanner.start(rootURL) } }
+                else { Button("重新扫描") { current = nil; tab = .folders; scanner.start(rootURL) } }
                 Button("完成") { scanner.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Divider()
@@ -121,12 +252,20 @@ struct SizeAnalysisView: View {
                         stat("最大文件", scanner.largestURL.map { "\($0.lastPathComponent)（\(fmtBytes(scanner.largestSize))）" } ?? "--")
                     }.padding(.horizontal, 16).padding(.vertical, 10)
                     if scanner.wasCancelled { Text("扫描已取消，以下是部分结果。").font(.caption).foregroundStyle(.orange) }
-                    breadcrumb(node).padding(.horizontal, 16).padding(.bottom, 6)
-                    Divider()
-                    HStack(spacing: 0) {
-                        SunburstView(node: node, rev: rev) { n in drill(n) }.frame(width: 320).padding(12)
+                    if tab == .folders {
+                        breadcrumb(node).padding(.horizontal, 16).padding(.bottom, 6)
                         Divider()
-                        list(node)
+                        HStack(spacing: 0) {
+                            SunburstView(node: node, rev: rev) { n in drill(n) }.frame(width: 320).padding(12)
+                            Divider()
+                            list(node)
+                        }
+                    } else if tab == .types {
+                        Divider()
+                        typeBreakdownView(total: max(1, root.size))
+                    } else {
+                        Divider()
+                        duplicatesView
                     }
                 }.id(rev)
             } else { Spacer() }
@@ -134,6 +273,89 @@ struct SizeAnalysisView: View {
         .frame(width: 900, height: 620)
         .onAppear { scanner.start(rootURL) }
         .onDisappear { scanner.cancel() }
+    }
+
+    func typeBreakdownView(total: Int64) -> some View {
+        List {
+            ForEach(Array(scanner.typeBreakdown.enumerated()), id: \.element.id) { i, st in
+                let frac = Double(st.bytes) / Double(total)
+                HStack(spacing: 12) {
+                    Image(systemName: st.symbol).font(.system(size: 16)).foregroundStyle(sizePalette[i % sizePalette.count]).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(st.name).font(.system(size: 13, weight: .medium))
+                            Text("\(st.count) 个文件").font(.caption).foregroundStyle(.secondary)
+                        }
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.07))
+                                Capsule().fill(sizePalette[i % sizePalette.count]).frame(width: max(3, g.size.width * frac))
+                            }
+                        }.frame(height: 6)
+                    }
+                    Text(String(format: "%.1f%%", frac * 100)).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 52, alignment: .trailing)
+                    Text(fmtBytes(st.bytes)).font(.system(size: 13, weight: .semibold)).monospacedDigit().frame(width: 88, alignment: .trailing)
+                }
+                .padding(.vertical, 4)
+            }
+        }.listStyle(.inset)
+    }
+
+    var duplicatesView: some View {
+        VStack(spacing: 0) {
+            if scanner.scanningDuplicates {
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.regular)
+                    Text("正在按文件大小与 SHA-256 校验查找重复文件…").font(.subheadline).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if scanner.duplicates.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle").font(.system(size: 32)).foregroundStyle(.green)
+                    Text("没有找到内容完全相同的重复文件（≥ 4 KB）").foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let totalReclaim = scanner.duplicates.reduce(Int64(0)) { $0 + $1.reclaimable }
+                HStack {
+                    Text("共找到 \(scanner.duplicates.count) 组重复文件，可释放约 \(fmtBytes(totalReclaim))").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重新检测") { scanner.scanDuplicates() }.controlSize(.small)
+                }.padding(.horizontal, 16).padding(.vertical, 8)
+                Divider()
+                List {
+                    ForEach(scanner.duplicates) { grp in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("\(grp.urls.first?.lastPathComponent ?? "")").font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                                Text("· \(grp.urls.count) 份 · 每份 \(fmtBytes(grp.size)) · 可释放 \(fmtBytes(grp.reclaimable))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("保留首份，其余移到废纸篓") {
+                                    let extras = Array(grp.urls.dropFirst())
+                                    app.trash(extras) { ok in
+                                        if ok { scanner.duplicates.removeAll { $0.id == grp.id } }
+                                    }
+                                }.controlSize(.small)
+                            }
+                            ForEach(Array(grp.urls.enumerated()), id: \.offset) { idx, u in
+                                HStack(spacing: 6) {
+                                    Text(idx == 0 ? "保留" : "重复").font(.caption2)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(RoundedRectangle(cornerRadius: 4).fill(idx == 0 ? Color.green.opacity(0.15) : Color.orange.opacity(0.15)))
+                                        .foregroundStyle(idx == 0 ? .green : .orange)
+                                    Text(u.path).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Button("定位") {
+                                        scanner.cancel(); dismiss()
+                                        app.go(u.deletingLastPathComponent()); app.activeTab.selection = [u.standardizedFileURL]
+                                    }.buttonStyle(.link).font(.caption)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }.listStyle(.inset)
+            }
+        }
     }
 
     func drill(_ n: SizeNode) { if n.isDir && !n.children.isEmpty { current = n } }

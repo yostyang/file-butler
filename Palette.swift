@@ -70,9 +70,14 @@ enum PaletteEngine {
         add(sel.isEmpty ? "拷贝当前文件夹的路径" : "拷贝路径", "copy path 路径", "link") { copyPaths(sel.isEmpty ? [tab.path] : sel) }
         if !sel.isEmpty {
             add(sel.count == 1 ? "批量重命名…" : "批量重命名 \(sel.count) 个项目…", "rename batch 重命名 改名", "character.cursor.ibeam") { app.beginBatchRename(sel) }
+            let imgs = sel.filter { isImageFile($0) }
+            if !imgs.isEmpty {
+                add(imgs.count == 1 ? "图片处理（转格式/改尺寸/翻转）…" : "批量处理 \(imgs.count) 张图片…", "image convert resize flip 图片 转格式 缩放 翻转", "photo.stack") { app.beginImageBatch(imgs) }
+            }
             add(sel.count == 1 ? "加入文件架" : "把 \(sel.count) 个项目加入文件架", "shelf add 文件架", "tray.and.arrow.down") { app.addToShelf(sel) }
             add("在访达中显示", "reveal finder 访达", "magnifyingglass") { NSWorkspace.shared.activateFileViewerSelecting(sel) }
         }
+        add("在终端中打开当前文件夹", "terminal shell 终端 命令行", "terminal") { app.openInTerminal(tab.path) }
         add(app.shelf.visible ? "隐藏文件架" : "显示文件架", "shelf 文件架", "tray") { app.shelf.visible.toggle() }
         if !app.shelf.items.isEmpty {
             let n = app.shelf.items.count

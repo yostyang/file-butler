@@ -159,8 +159,12 @@ final class TabModel: ObservableObject, Identifiable {
         // 只有列表为空时才显示「加载中」（避免每次刷新都多一轮界面重绘）
         if items.isEmpty && !loading { loading = true }
         let key = sortKey, ascending = asc, grp = groupKey, searchingNow = searchActive
+        let isTrash = app.map { samePath(p, $0.trashURL) } ?? false
+        let extTrashes = isTrash ? (app?.externalTrashDirs ?? []) : []
         DispatchQueue.global(qos: .userInitiated).async {
-            let (res, err, denied) = loadDirectory(p, hidden: hidden)
+            let (res, err, denied) = isTrash
+                ? loadMergedTrash(primary: p, extraDirs: extTrashes, hidden: hidden)
+                : loadDirectory(p, hidden: hidden)
             let sorted = sortItems(res, key: key, asc: ascending)   // 排序也在后台完成
             let preGrouped = (!searchingNow && grp != .none) ? groupItems(sorted, by: grp) : nil
             let preOrder = preGrouped?.flatMap { $0.1 }.map { $0.url }

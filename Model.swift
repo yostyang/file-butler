@@ -112,6 +112,7 @@ final class AppState: ObservableObject {
     @Published var alert: AlertInfo?
     @Published var renameReq: RenameReq?
     @Published var sizeReq: SizeReq?
+    @Published var imageBatchReq: ImageBatchReq?
     @Published var editingPane: Int?
     /// v0.6：批量重命名窗口、命令面板、文件架
     /// 批量重命名：设为一个模型 = 以表单打开，设为 nil = 关闭（AppKit 表单，见 BatchRenamePanel；不是 @Published，打开 / 关闭不让整个窗口重绘）
@@ -139,6 +140,13 @@ final class AppState: ObservableObject {
     var ownClip: (Int, [URL])?
     let favorites: [URL]
     let trashURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").standardizedFileURL
+    /// 所有已挂载外置磁盘上当前用户的 .Trashes/<uid> 目录（外置 SSD/U 盘删除的文件都在这里）
+    var externalTrashDirs: [URL] {
+        let uid = String(getuid())
+        return volumes
+            .filter { $0.url.path.hasPrefix("/Volumes/") }
+            .map { $0.url.appendingPathComponent(".Trashes").appendingPathComponent(uid).standardizedFileURL }
+    }
     let fm = FileManager.default
     private let volumesWatcher = FolderWatcher()
     private var volumeRefreshGen = 0
@@ -186,7 +194,9 @@ final class AppState: ObservableObject {
             wsObservers.append(nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.scheduleVolumeRefresh() })
         }
         ncObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.refreshVolumes()
+            guard let self = self else { return }
+            self.refreshVolumes()
+            self.reload(dirs: [self.trashURL])
         })
         // 同时用 FSEvents 监听 /Volumes + DiskArbitration 监听底层磁盘挂载/卸载/卷路径变更：
         // 兼容慢速 fsck 后挂载的 U 盘/移动固态、第三方 NTFS 驱动（Tuxera / Paragon / macFUSE / Mounty）及 DiskArbitration 挂载
@@ -553,7 +563,7 @@ final class AppState: ObservableObject {
             for pn in panes {
                 for t in pn.tabs {
                     t.pruneMissing()
-                    if t.path.path == "/Volumes" || oldPaths.symmetricDifference(newPaths).contains(where: { t.path.path == $0 || t.path.path.hasPrefix($0 + "/") }) {
+                    if t.path.path == "/Volumes" || samePath(t.path, trashURL) || oldPaths.symmetricDifference(newPaths).contains(where: { t.path.path == $0 || t.path.path.hasPrefix($0 + "/") }) {
                         t.reload()
                     }
                 }
@@ -599,6 +609,45 @@ final class AppState: ObservableObject {
     }
     func open(_ it: FileItem, in tab: TabModel) {
         if it.isFolderLike { tab.navigate(it.url) } else { NSWorkspace.shared.open(it.url) }
+    }
+    /// 在外部终端中打开指定文件夹（优先检测常见终端，默认回退系统 Terminal.app，零常驻内存）
+    func openInTerminal(_ dir: URL) {
+        let target = dir.standardizedFileURL
+        let bundleIDs = ["com.mitchellh.ghostty", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.apple.Terminal"]
+        for bid in bundleIDs {
+            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+                NSWorkspace.shared.open([target], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+                return
+            }
+        }
+        NSWorkspace.shared.open(target)
+    }
+    func beginImageBatch(_ urls: [URL]) {
+        let imgs = urls.filter { isImageFile($0) }
+        guard !imgs.isEmpty else { NSSound.beep(); return }
+        imageBatchReq = ImageBatchReq(urls: imgs)
+    }
+    func runImageBatch(_ urls: [URL], options: ImageBatchOptions) {
+        let imgs = urls.filter { isImageFile($0) }
+        guard !imgs.isEmpty, options.hasEffect else { return }
+        let p = beginOp("处理图片", count: imgs.count, kind: .other, first: imgs[0].lastPathComponent)
+        let dirs = Array(Set(imgs.map { $0.deletingLastPathComponent() }))
+        opQueue.async {
+            let r = ImageBatchProcessor.process(imgs, options: options, progress: p)
+            DispatchQueue.main.async {
+                self.endOp(p)
+                if !r.created.isEmpty {
+                    self.recordUndo(.created(r.created))
+                    for pn in self.panes {
+                        for t in pn.tabs where dirs.contains(where: { samePath(t.path, $0) }) {
+                            t.selection = Set(r.created.map { $0.standardizedFileURL })
+                        }
+                    }
+                }
+                self.reload(dirs: dirs)
+                if !r.errs.isEmpty { self.showError("部分图片处理失败", r.errs.joined(separator: "\n")) }
+            }
+        }
     }
     /// 写剪贴板放到后台（几千个 URL 写入要 100ms 以上）；写完之前粘贴直接用内存里的列表
     let clipQueue = DispatchQueue(label: "filebutler.clipboard", qos: .userInitiated)
@@ -672,8 +721,9 @@ final class AppState: ObservableObject {
         return true
     }
 
-    // MARK: 后台操作队列：不同目标文件夹的拷贝/移动可并发执行（与访达一致）；同一目标文件夹串行避免同名冲突竞态
+    // MARK: 后台操作队列：不同目标文件夹的拷贝/移动可并发执行（与访达一致）；同一目标文件夹串行避免同名冲突竞态；废纸篓用独立快队列不被大拷贝阻塞
     let opQueue = DispatchQueue(label: "filebutler.ops", qos: .userInitiated)
+    private let trashQueue = DispatchQueue(label: "filebutler.trash", qos: .userInitiated)
     private let destQueuesLock = NSLock()
     private var destQueues: [String: DispatchQueue] = [:]
     private func queueForDestination(_ dir: URL) -> DispatchQueue {
@@ -763,13 +813,15 @@ final class AppState: ObservableObject {
         sem.wait()
         return out
     }
-    /// 只刷新显示着这些文件夹的标签页
-    func reload(dirs: [URL]) {
+    /// 只刷新显示着这些文件夹的标签页（includeBackground 为 true 时连后台标签页也一并刷新，确保废纸篓即时同步）
+    func reload(dirs: [URL], includeBackground: Bool = false) {
         let set = Set(dirs.map { $0.standardizedFileURL.realFileURL.path })
         for p in panes {
-            let t = p.tab
-            let cur = [t.path] + t.columnChain
-            if t.isGlobalSearch || cur.contains(where: { set.contains($0.realFileURL.path) }) { t.reload() }
+            let targets = includeBackground ? p.tabs : [p.tab]
+            for t in targets {
+                let cur = [t.path] + t.columnChain
+                if t.isGlobalSearch || cur.contains(where: { set.contains($0.realFileURL.path) }) { t.reload() }
+            }
         }
     }
     /// 立即从界面上去掉已经移走的项目（不等目录重新读取），让操作的反馈是即时的
@@ -817,13 +869,13 @@ final class AppState: ObservableObject {
         guard !urls.isEmpty else { NSSound.beep(); done?(false); return }
         let p = beginOp("移到废纸篓", count: urls.count, kind: .trash, first: urls[0].lastPathComponent)
         let dirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
-        opQueue.async {
+        trashQueue.async {
             let r = FileOps.trash(urls, progress: p)
             DispatchQueue.main.async {
                 self.endOp(p)
                 if !r.done.isEmpty { self.recordUndo(.trashed(r.done)) }
                 self.removeFromLists(r.done.map { $0.0 })
-                self.reload(dirs: dirs + [self.trashURL])
+                self.reload(dirs: dirs + [self.trashURL], includeBackground: true)
                 if !r.errs.isEmpty { self.showError("无法移到废纸篓", r.errs.joined(separator: "\n"), fda: r.perm) }
                 done?(!r.done.isEmpty)
             }
@@ -841,12 +893,7 @@ final class AppState: ObservableObject {
         emptyTrash()
     }
     func emptyTrash() {
-        let uid = String(getuid())
-        var trashDirs = [trashURL]
-        for v in volumes where v.url.path.hasPrefix("/Volumes/") {
-            let extTrash = v.url.appendingPathComponent(".Trashes").appendingPathComponent(uid)
-            if fm.fileExists(atPath: extTrash.path) { trashDirs.append(extTrash) }
-        }
+        let trashDirs = [trashURL] + externalTrashDirs
         var targets: [URL] = []
         for d in trashDirs {
             if let list = try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: nil, options: []) {
@@ -855,7 +902,7 @@ final class AppState: ObservableObject {
         }
         guard !targets.isEmpty else { return }
         let p = beginOp("清倒废纸篓", count: targets.count, kind: .trash, first: targets[0].lastPathComponent)
-        opQueue.async {
+        trashQueue.async {
             p.markRunning()
             var errs: [String] = [], perm = false
             for u in targets {
@@ -866,7 +913,7 @@ final class AppState: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.endOp(p)
-                self.reload(dirs: [self.trashURL])
+                self.reload(dirs: [self.trashURL], includeBackground: true)
                 self.scheduleVolumeRefresh()
                 if !errs.isEmpty { self.showError("部分项目无法清倒", errs.joined(separator: "\n"), fda: perm) }
             }

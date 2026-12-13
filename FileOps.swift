@@ -67,6 +67,21 @@ func loadDirectory(_ p: URL, hidden: Bool) -> (items: [FileItem], err: String?, 
     } catch { return ([], error.localizedDescription, isPermissionError(error)) }
 }
 
+/// 合并读取系统废纸篓（~/.Trash）及所有已挂载外置磁盘当前用户的 .Trashes/<uid>（与访达废纸篓行为一致）
+func loadMergedTrash(primary: URL, extraDirs: [URL], hidden: Bool) -> (items: [FileItem], err: String?, denied: Bool) {
+    let base = loadDirectory(primary, hidden: hidden)
+    var items = base.items
+    let fm = FileManager.default
+    let opts: FileManager.DirectoryEnumerationOptions = hidden ? [] : [.skipsHiddenFiles]
+    for d in extraDirs {
+        guard let urls = try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: listKeys, options: opts) else { continue }
+        items += urls.map { makeItem($0, standardize: false) }
+    }
+    // 如果外置盘废纸篓有内容，即使主盘 ~/.Trash 暂时不可读也先展示可用内容
+    if !items.isEmpty { return (items, nil, false) }
+    return (items, base.err, base.denied)
+}
+
 func sortItems(_ a: [FileItem], key: SortKey, asc: Bool) -> [FileItem] {
     guard a.count > 1 else { return a }
     return a.sorted { x, y in
