@@ -63,6 +63,7 @@ enum PaletteEngine {
             add("\(m.title)显示方式", "view \(m.rawValue) 视图 显示", m.symbol, "⌘\(i + 1)") { app.setViewMode(m) }
         }
         add(app.showHidden ? "不显示隐藏文件" : "显示隐藏文件", "hidden files dot 隐藏", "eye", "⇧⌘.") { app.showHidden.toggle() }
+        add(app.calcFolderSizes ? "关闭列表中计算文件夹大小" : "列表中计算文件夹大小", "folder size 文件夹大小 体积 列表", "chart.bar.xaxis") { app.calcFolderSizes.toggle() }
         add(app.showPreview ? "隐藏预览" : "显示预览", "preview info 预览 信息", "sidebar.right", "⇧⌘P") { app.showPreview.toggle() }
         add(app.showPathBar ? "隐藏路径栏" : "显示路径栏", "path bar 路径", "chevron.right.2", "⌥⌘P") { app.showPathBar.toggle() }
         add(app.dual ? "切换为单栏" : "切换为双栏", "dual pane single 双栏 单栏", "rectangle.split.2x1", "⌥⌘U") { app.dual.toggle() }
@@ -78,11 +79,20 @@ enum PaletteEngine {
             add("在访达中显示", "reveal finder 访达", "magnifyingglass") { NSWorkspace.shared.activateFileViewerSelecting(sel) }
         }
         add("在终端中打开当前文件夹", "terminal shell 终端 命令行", "terminal") { app.openInTerminal(tab.path) }
+        for ed in app.detectedCodeEditors {
+            add("在 \(ed.name) 中打开当前文件夹", "editor code ide 编辑器 代码 \(ed.name)", "chevron.left.forwardslash.chevron.right") {
+                app.openInEditor(tab.path, bundleID: ed.bundleID)
+            }
+        }
+        add("双栏目录对比与同步…", "diff sync compare 对比 同步 双栏 差异", "arrow.left.arrow.right.square", "⌥⌘D") { app.openDirSync() }
         add(app.shelf.visible ? "隐藏文件架" : "显示文件架", "shelf 文件架", "tray") { app.shelf.visible.toggle() }
+        add(app.shelf.floating ? "关闭置顶悬浮文件架" : "弹出置顶悬浮文件架", "floating shelf pin 悬浮 置顶 文件架", "pin.circle") { app.toggleFloatingShelf() }
         if !app.shelf.items.isEmpty {
             let n = app.shelf.items.count
             add("文件架：拷贝 \(n) 项到当前文件夹", "shelf copy 文件架 拷贝", "doc.on.doc") { app.shelfTransfer(move: false) }
             add("文件架：移动 \(n) 项到当前文件夹", "shelf move 文件架 移动", "arrow.right.doc.on.clipboard") { app.shelfTransfer(move: true) }
+            add("文件架：批量重命名 \(n) 项…", "shelf rename 文件架 批量重命名", "character.cursor.ibeam") { app.shelfBatchRename() }
+            add("文件架：打包 \(n) 项为 ZIP 到当前文件夹", "shelf zip 文件架 压缩 打包", "doc.zipper") { app.shelfZip() }
             add("清空文件架（不改动文件）", "shelf clear 文件架 清空", "xmark.bin") { app.shelf.clear() }
         }
         add("搜索当前文件夹", "find search 搜索", "magnifyingglass", "⌘F") { app.searchFocus += 1 }

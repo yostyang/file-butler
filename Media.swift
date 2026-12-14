@@ -145,7 +145,8 @@ struct PreviewSurface: View {
             switch kind {
             case .markdown: MarkdownPreviewView(url: url, stamp: stamp)
             case .csv(let delim): CSVPreviewView(url: url, delimiter: delim, stamp: stamp)
-            case .zip: ZipPreviewView(url: url, stamp: stamp)
+            case .archive(let fmt): ZipPreviewView(url: url, format: fmt, stamp: stamp)
+            case .sqlite: SQLitePreviewView(url: url, stamp: stamp)
             case .code(let lang): CodePreviewView(url: url, lang: lang, stamp: stamp)
             }
         } else {

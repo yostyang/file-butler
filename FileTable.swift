@@ -69,16 +69,24 @@ final class DrawCell: NSTableCellView {
     var isThumb = false
     var thumbURL: URL?
     var thumbReq: QLThumbnailGenerator.Request?
+    var sizeTargetURL: URL?
+    var sizeToken: CancelToken?
+    var sizeFraction: CGFloat = 0 { didSet { if abs(sizeFraction - oldValue) > 0.005 { needsDisplay = true } } }
     func cancelThumb() {
         if let r = thumbReq { QLThumbnailGenerator.shared.cancel(r); thumbReq = nil }
         thumbURL = nil
     }
+    func cancelSizeReq() {
+        sizeToken?.cancel(); sizeToken = nil; sizeTargetURL = nil
+    }
     override func prepareForReuse() {
         super.prepareForReuse()
         cancelThumb()
+        cancelSizeReq()
         isThumb = false
+        sizeFraction = 0
     }
-    deinit { cancelThumb() }
+    deinit { cancelThumb(); cancelSizeReq() }
     var tags = NSAttributedString() { didSet { if tags != oldValue { tagCell.attributedStringValue = tags; needsDisplay = true } } }
     var secondary = false { didSet { tcell.textColor = secondary ? .secondaryLabelColor : .labelColor } }
     var mono = false { didSet { tcell.font = mono ? .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) : .systemFont(ofSize: NSFont.systemFontSize) } }
@@ -110,6 +118,16 @@ final class DrawCell: NSTableCellView {
             }
         }
         guard editor == nil else { return }
+        if sizeFraction > 0.005 {
+            let maxW = max(0, bounds.width - 4)
+            let barW = max(3, floor(maxW * min(1, sizeFraction)))
+            let barRect = NSRect(x: bounds.maxX - barW - 2, y: floor((bounds.height - 14) / 2), width: barW, height: 14)
+            let fill = backgroundStyle == .emphasized
+                ? NSColor.white.withAlphaComponent(0.24)
+                : NSColor.controlAccentColor.withAlphaComponent(0.13)
+            fill.setFill()
+            NSBezierPath(roundedRect: barRect, xRadius: 3, yRadius: 3).fill()
+        }
         var r = textRect()
         if tags.length > 0 {
             let tw = ceil(tagCell.cellSize.width)
@@ -189,15 +207,22 @@ struct FileTable: NSViewRepresentable {
         var pushedSelection: Set<URL> = []
         weak var table: FBTableView?
         private var colObserver: NSObjectProtocol?
+        private var sizeSettingObserver: NSObjectProtocol?
+        var maxKnownBytes: Int64 = 1
         var ctrl: PaneController { app.controllers[pane] }
 
         init(app: AppState, tab: TabModel, pane: Int) {
             self.app = app; self.tab = tab; self.pane = pane
             super.init()
             colObserver = NotificationCenter.default.addObserver(forName: .fbColumnsChanged, object: nil, queue: .main) { [weak self] _ in self?.layoutColumns() }
+            sizeSettingObserver = NotificationCenter.default.addObserver(forName: .fbFolderSizeSettingChanged, object: nil, queue: .main) { [weak self] _ in
+                self?.recomputeMaxBytes()
+                self?.table?.reloadData()
+            }
         }
         deinit {
             if let o = colObserver { NotificationCenter.default.removeObserver(o) }
+            if let o = sizeSettingObserver { NotificationCenter.default.removeObserver(o) }
             NotificationCenter.default.removeObserver(self)
         }
 
@@ -253,7 +278,13 @@ struct FileTable: NSViewRepresentable {
                 menu.addItem(it)
             }
             menu.addItem(.separator())
+            let fs = NSMenuItem(title: "计算文件夹大小", action: #selector(toggleCalcFolderSizes), keyEquivalent: "")
+            fs.target = self; fs.state = app.calcFolderSizes ? .on : .off
+            menu.addItem(fs)
             let r = NSMenuItem(title: "恢复默认列宽", action: #selector(resetCols), keyEquivalent: ""); r.target = self; menu.addItem(r)
+        }
+        @objc func toggleCalcFolderSizes() {
+            app.calcFolderSizes.toggle()
         }
         @objc func toggleCol(_ s: NSMenuItem) {
             guard let id = s.representedObject as? String else { return }
@@ -283,6 +314,8 @@ struct FileTable: NSViewRepresentable {
                 lastGroupKey = tab.groupKey; lastSortKey = tab.sortKey; lastAsc = tab.asc; lastPath = tab.path.path
                 if tab.groupKey == .none || tab.isGlobalSearch { rows = tab.display.map { .item($0) } }
                 else { rows = tab.groups.flatMap { g in [Row.header(g.0, g.1.count)] + g.1.map { Row.item($0) } } }
+                if app.calcFolderSizes { FolderSizeCache.pruneIfModified(items: tab.display) }
+                recomputeMaxBytes()
                 layoutColumns()
                 suppress = true
                 let d = NSSortDescriptor(key: tab.sortKey.rawValue, ascending: tab.asc)
@@ -465,7 +498,39 @@ struct FileTable: NSViewRepresentable {
                     }
                 }
             case "date": c.text = fmtDate(it.modified)
-            case "size": c.text = it.isFolderLike ? "--" : fmtBytes(it.size)
+            case "size":
+                if !app.calcFolderSizes {
+                    c.cancelSizeReq()
+                    c.sizeFraction = 0
+                    c.text = it.isFolderLike ? "--" : fmtBytes(it.size)
+                } else if !it.isFolderLike {
+                    c.cancelSizeReq()
+                    c.text = fmtBytes(it.size)
+                    c.sizeFraction = maxKnownBytes > 0 ? CGFloat(it.size) / CGFloat(maxKnownBytes) : 0
+                } else {
+                    let u = it.url
+                    if let cached = FolderSizeCache.lookup(u, modified: it.modified) {
+                        c.cancelSizeReq()
+                        c.text = (cached.capped ? "≥ " : "") + fmtBytes(cached.bytes)
+                        c.sizeFraction = maxKnownBytes > 0 ? CGFloat(cached.bytes) / CGFloat(maxKnownBytes) : 0
+                    } else if c.sizeTargetURL != u {
+                        c.cancelSizeReq()
+                        c.sizeTargetURL = u
+                        let tok = CancelToken()
+                        c.sizeToken = tok
+                        c.text = "…"
+                        c.sizeFraction = 0
+                        let mod = it.modified
+                        FolderSizeCache.request(u, modified: mod, token: tok) { [weak self, weak c] entry in
+                            guard let self = self else { return }
+                            if entry.bytes > self.maxKnownBytes { self.maxKnownBytes = entry.bytes }
+                            guard let c = c, c.sizeTargetURL == u else { return }
+                            c.sizeToken = nil
+                            c.text = (entry.capped ? "≥ " : "") + fmtBytes(entry.bytes)
+                            c.sizeFraction = self.maxKnownBytes > 0 ? CGFloat(entry.bytes) / CGFloat(self.maxKnownBytes) : 0
+                        }
+                    }
+                }
             case "path": c.text = (it.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
             default: c.text = it.kind
             }
@@ -522,7 +587,120 @@ struct FileTable: NSViewRepresentable {
             let urls = r >= 0 && item(r) != nil ? selectedURLs : []
             ctrl.buildMenu(menu, urls: urls)
         }
+        func recomputeMaxBytes() {
+            guard app.calcFolderSizes else { maxKnownBytes = 1; return }
+            var m: Int64 = 1
+            for r in rows {
+                if case .item(let it) = r {
+                    if it.isFolderLike, let cached = FolderSizeCache.lookup(it.url, modified: it.modified) {
+                        if cached.bytes > m { m = cached.bytes }
+                    } else if !it.isFolderLike && it.size > m {
+                        m = it.size
+                    }
+                }
+            }
+            maxKnownBytes = m
+        }
     }
 }
 
-extension Notification.Name { static let fbColumnsChanged = Notification.Name("fbColumnsChanged") }
+/// 列表视图文件夹大小后台串行限流缓存：默认关闭；开启后仅计算当前可视行，单线程低优先级且带数量/时间双上限，避免大目录占满磁盘 IO
+struct FolderSizeEntry: Equatable {
+    let bytes: Int64
+    let capped: Bool
+    let stamp: TimeInterval
+}
+
+enum FolderSizeCache {
+    private static let lock = NSLock()
+    private static var store: [String: FolderSizeEntry] = [:]
+    private static let queue = DispatchQueue(label: "filebutler.foldersize", qos: .utility)
+    private static let skip: Set<String> = ["/Volumes", "/System", "/dev", "/private/var/vm", "/net", "/home"]
+
+    static func lookup(_ u: URL, modified: Date?) -> FolderSizeEntry? {
+        let key = u.standardizedFileURL.path
+        let ts = modified?.timeIntervalSince1970 ?? 0
+        lock.lock(); defer { lock.unlock() }
+        guard let e = store[key], abs(e.stamp - ts) < 0.001 else { return nil }
+        return e
+    }
+
+    static func pruneIfModified(items: [FileItem]) {
+        lock.lock(); defer { lock.unlock() }
+        guard !store.isEmpty else { return }
+        for it in items where it.isFolderLike {
+            let key = it.url.standardizedFileURL.path
+            let ts = it.modified?.timeIntervalSince1970 ?? 0
+            if let old = store[key], abs(old.stamp - ts) >= 0.001 {
+                store.removeValue(forKey: key)
+            }
+        }
+    }
+
+    static func computeSync(_ root: URL, maxVisit: Int = 25000, deadline: TimeInterval = 0.35, isCancelled: () -> Bool = { false }) -> (bytes: Int64, capped: Bool, cancelled: Bool) {
+        let path = root.standardizedFileURL.path
+        if skip.contains(path) { return (0, true, false) }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+        let keySet = Set(keys)
+        guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }) else {
+            return (0, false, false)
+        }
+        var total: Int64 = 0, visited = 0, capped = false
+        let t0 = CFAbsoluteTimeGetCurrent()
+        while var u = e.nextObject() as? URL {
+            visited += 1
+            if visited % 128 == 0 && isCancelled() {
+                return (total, false, true)
+            }
+            if visited > maxVisit || (visited % 256 == 0 && CFAbsoluteTimeGetCurrent() - t0 > deadline) {
+                capped = true
+                break
+            }
+            let v = try? u.resourceValues(forKeys: keySet)
+            u.removeAllCachedResourceValues()
+            if v?.isSymbolicLink == true { continue }
+            if v?.isDirectory == true {
+                if skip.contains(u.standardizedFileURL.path) { e.skipDescendants() }
+                continue
+            }
+            total += Int64(v?.totalFileAllocatedSize ?? v?.fileAllocatedSize ?? v?.fileSize ?? 0)
+        }
+        return (total, capped, false)
+    }
+
+    static func request(_ u: URL, modified: Date?, token: CancelToken, done: @escaping (FolderSizeEntry) -> Void) {
+        let key = u.standardizedFileURL.path
+        let ts = modified?.timeIntervalSince1970 ?? 0
+        lock.lock()
+        if let e = store[key], abs(e.stamp - ts) < 0.001 {
+            lock.unlock()
+            done(e)
+            return
+        }
+        lock.unlock()
+
+        queue.async {
+            if token.isCancelled { return }
+            lock.lock()
+            if let e = store[key], abs(e.stamp - ts) < 0.001 {
+                lock.unlock()
+                DispatchQueue.main.async { done(e) }
+                return
+            }
+            lock.unlock()
+            let r = computeSync(u, isCancelled: { token.isCancelled })
+            if r.cancelled { return }
+            let entry = FolderSizeEntry(bytes: r.bytes, capped: r.capped, stamp: ts)
+            lock.lock()
+            if store.count > 2000 { store.removeAll(keepingCapacity: true) }
+            store[key] = entry
+            lock.unlock()
+            DispatchQueue.main.async { done(entry) }
+        }
+    }
+}
+
+extension Notification.Name {
+    static let fbColumnsChanged = Notification.Name("fbColumnsChanged")
+    static let fbFolderSizeSettingChanged = Notification.Name("fbFolderSizeSettingChanged")
+}

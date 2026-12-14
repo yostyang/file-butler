@@ -80,8 +80,9 @@ final class PaneController: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDe
     }
     func handleKeyEquivalent(_ e: NSEvent) -> Bool {
         let f = e.modifierFlags.intersection([.command, .shift, .option, .control])
-        // 访达：⌘C 之后按 ⌥⌘V = 移动到这里
+        // 访达：⌘C 之后按 ⌥⌘V = 移动到这里；⌥⌘D = 双栏目录对比与同步
         if f == [.command, .option], e.charactersIgnoringModifiers?.lowercased() == "v" { app.paste(into: pasteDir, forceMove: true); return true }
+        if f == [.command, .option], e.charactersIgnoringModifiers?.lowercased() == "d" { app.openDirSync(); return true }
         if f == [.command, .shift], e.charactersIgnoringModifiers?.lowercased() == "z" { app.redo(); return true }
         guard f == .command else { return false }
         switch e.keyCode {

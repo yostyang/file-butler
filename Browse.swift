@@ -299,6 +299,8 @@ struct ColumnBrowser: View {
     @ObservedObject var tab: TabModel
     let index: Int
     @StateObject var loader = ColumnLoader()
+    @State private var widthOverrides: [Int: CGFloat] = [:]
+    @State private var dragStartWidth: [Int: CGFloat] = [:]
     var columns: [URL] { [tab.path] + tab.columnChain }
     var previewItem: FileItem? {
         guard tab.selection.count == 1, let u = tab.selection.first, let last = columns.last,
@@ -310,7 +312,7 @@ struct ColumnBrowser: View {
     var body: some View {
         GeometryReader { geo in
         let preview = previewItem
-        let L = ColumnLayout(paneWidth: geo.size.width, columns: columns.count, preview: preview != nil)
+        let L = ColumnLayout(paneWidth: geo.size.width, columns: columns.count, preview: preview != nil, defaultWidth: app.columnWidth, overrides: widthOverrides)
         let needsHScroll = L.total > geo.size.width + 0.5
         let scrollerH: CGFloat = needsHScroll ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
         let colH = max(0, geo.size.height - scrollerH)
@@ -319,9 +321,9 @@ struct ColumnBrowser: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     ForEach(Array(columns.enumerated()), id: \.offset) { i, dir in
-                        // 每栏固定 230 点宽，层级再深也不压缩（访达行为：横向滚动）
-                        column(i, dir, height: colH).frame(width: ColumnLayout.columnWidth, height: colH).fixedSize(horizontal: true, vertical: false).id("col\(i)")
-                        Divider().frame(height: colH)
+                        let colW = i < L.widths.count ? L.widths[i] : app.columnWidth
+                        column(i, dir, height: colH).frame(width: colW, height: colH).fixedSize(horizontal: true, vertical: false).id("col\(i)")
+                        columnDivider(i, dir: dir, colW: colW, colH: colH)
                     }
                     if let p = preview {
                         ColumnPreview(item: p).frame(width: L.previewWidth, height: colH).id("preview")
@@ -373,8 +375,9 @@ struct ColumnBrowser: View {
     }
     private func scrollToActive(proxy: ScrollViewProxy, paneWidth: CGFloat) {
         let hasPreview = previewItem != nil
-        let L = ColumnLayout(paneWidth: paneWidth, columns: columns.count, preview: hasPreview)
-        let previewFits = paneWidth >= ColumnLayout.columnWidth + 1 + L.previewWidth
+        let L = ColumnLayout(paneWidth: paneWidth, columns: columns.count, preview: hasPreview, defaultWidth: app.columnWidth, overrides: widthOverrides)
+        let activeW = L.widths.last ?? app.columnWidth
+        let previewFits = paneWidth >= activeW + 1 + L.previewWidth
         let lastColId = "col\(max(0, columns.count - 1))"
         if hasPreview {
             if previewFits {
@@ -392,6 +395,39 @@ struct ColumnBrowser: View {
     func deselect(in i: Int) {
         tab.columnChain = Array(tab.columnChain.prefix(i))
         tab.selection = []
+    }
+    func columnDivider(_ i: Int, dir: URL, colW: CGFloat, colH: CGFloat) -> some View {
+        Divider()
+            .frame(height: colH)
+            .overlay {
+                ColumnResizeHandle(
+                    onDragChanged: { dx, opt in
+                        let base = dragStartWidth[i] ?? colW
+                        if dragStartWidth[i] == nil { dragStartWidth[i] = base }
+                        let next = max(ColumnLayout.minColumnWidth, min(ColumnLayout.maxColumnWidth, base + dx))
+                        if opt {
+                            widthOverrides.removeAll()
+                            app.columnWidth = next
+                        } else {
+                            widthOverrides[i] = next
+                        }
+                    },
+                    onDragEnded: {
+                        dragStartWidth.removeValue(forKey: i)
+                    },
+                    onDoubleClick: {
+                        let items = i == 0 ? tab.items : (loader.lists[dir.path] ?? [])
+                        let fit = ColumnLayout.autoFitWidth(for: items)
+                        if let cur = widthOverrides[i], abs(cur - fit) < 2 {
+                            widthOverrides.removeValue(forKey: i)
+                        } else {
+                            widthOverrides[i] = fit
+                        }
+                    }
+                )
+                .frame(width: 7, height: colH)
+            }
+            .zIndex(1)
     }
     func column(_ i: Int, _ dir: URL, height: CGFloat) -> some View {
         let items = i == 0 ? tab.items : (loader.lists[dir.path] ?? [])
@@ -443,15 +479,92 @@ struct ColumnBrowser: View {
     }
 }
 
-/// 分栏视图的宽度计算（纯函数，自检里验证）
+/// 分栏视图的宽度计算（纯函数，自检里验证；支持拖拽调宽与双击自动适配最长文件名）
 struct ColumnLayout {
     static let columnWidth: CGFloat = 230
+    static let minColumnWidth: CGFloat = 160
+    static let maxColumnWidth: CGFloat = 520
     let paneWidth: CGFloat, columns: Int, preview: Bool
-    var columnsWidth: CGFloat { CGFloat(columns) * (ColumnLayout.columnWidth + 1) }
+    let widths: [CGFloat]
+
+    init(paneWidth: CGFloat, columns: Int, preview: Bool, defaultWidth: CGFloat = ColumnLayout.columnWidth, overrides: [Int: CGFloat] = [:]) {
+        self.paneWidth = paneWidth
+        self.columns = columns
+        self.preview = preview
+        self.widths = (0..<max(0, columns)).map { i in
+            max(Self.minColumnWidth, min(Self.maxColumnWidth, overrides[i] ?? defaultWidth))
+        }
+    }
+
+    var columnsWidth: CGFloat { widths.reduce(0) { $0 + $1 + 1 } }
     /// 预览栏：占用剩下的宽度，最少 300、最多 600
     var previewWidth: CGFloat { preview ? max(300, min(600, paneWidth - columnsWidth - 40)) : 0 }
     var filler: CGFloat { max(40, paneWidth - columnsWidth - previewWidth) }
     var total: CGFloat { columnsWidth + previewWidth + filler }
+
+    /// 计算刚好完整容纳当前列最长文件名所需的列宽（上限 520pt，下限 160pt）
+    static func autoFitWidth(for items: [FileItem]) -> CGFloat {
+        guard !items.isEmpty else { return columnWidth }
+        let font = NSFont.systemFont(ofSize: 12)
+        var maxW: CGFloat = 0
+        for it in items.prefix(500) {
+            let tw = ceil((it.name as NSString).size(withAttributes: [.font: font]).width)
+            let tagExtra: CGFloat = it.tags.isEmpty ? 0 : 22
+            let folderExtra: CGFloat = it.isFolderLike ? 16 : 0
+            let rowW = tw + 16 + 28 + tagExtra + folderExtra
+            if rowW > maxW { maxW = rowW }
+        }
+        return max(minColumnWidth, min(maxColumnWidth, maxW))
+    }
+}
+
+/// 分栏分隔线隐形热区（0 布局占位，不改变分隔线 1pt 外观）：支持拖拽调宽（按住 ⌥ 同步调整所有列）与双击自动适配最长文件名
+struct ColumnResizeHandle: NSViewRepresentable {
+    var onDragChanged: (CGFloat, Bool) -> Void
+    var onDragEnded: () -> Void
+    var onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> HandleView {
+        let v = HandleView()
+        v.onDragChanged = onDragChanged
+        v.onDragEnded = onDragEnded
+        v.onDoubleClick = onDoubleClick
+        return v
+    }
+    func updateNSView(_ v: HandleView, context: Context) {
+        v.onDragChanged = onDragChanged
+        v.onDragEnded = onDragEnded
+        v.onDoubleClick = onDoubleClick
+    }
+
+    final class HandleView: NSView {
+        var onDragChanged: ((CGFloat, Bool) -> Void)?
+        var onDragEnded: (() -> Void)?
+        var onDoubleClick: (() -> Void)?
+        private var startScreenX: CGFloat?
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                onDoubleClick?()
+                return
+            }
+            startScreenX = NSEvent.mouseLocation.x
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard let x0 = startScreenX else { return }
+            let dx = NSEvent.mouseLocation.x - x0
+            onDragChanged?(dx, event.modifierFlags.contains(.option))
+        }
+        override func mouseUp(with event: NSEvent) {
+            if startScreenX != nil {
+                startScreenX = nil
+                onDragEnded?()
+            }
+        }
+    }
 }
 
 /// 确保分栏视图在内容宽度超出窗格宽度时始终在底部显示传统横向滚动条（不因触控板 overlay 模式自动隐藏，也不被内层纵向 ScrollView 抢走悬停事件）。
@@ -672,7 +785,10 @@ struct PreviewContent: View {
     var body: some View {
         let sel = tab.selectedItems
         VStack(spacing: 0) {
-            if sel.count > 1 {
+            if sel.count == 2, isDiffableTextFile(sel[0]), isDiffableTextFile(sel[1]) {
+                let ordered = sel.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                TwoFileDiffPreview(first: ordered[0], second: ordered[1])
+            } else if sel.count > 1 {
                 let files = sel.filter { !$0.isFolderLike }
                 VStack(spacing: 10) {
                     ZStack {

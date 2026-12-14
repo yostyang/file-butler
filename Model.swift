@@ -113,6 +113,16 @@ final class AppState: ObservableObject {
     @Published var renameReq: RenameReq?
     @Published var sizeReq: SizeReq?
     @Published var imageBatchReq: ImageBatchReq?
+    @Published var dirSyncReq: DirSyncReq?
+    @Published var calcFolderSizes: Bool = Settings.calcFolderSizes {
+        didSet {
+            Settings.calcFolderSizes = calcFolderSizes
+            NotificationCenter.default.post(name: .fbFolderSizeSettingChanged, object: nil)
+        }
+    }
+    @Published var columnWidth: CGFloat = Settings.columnBrowserWidth {
+        didSet { Settings.columnBrowserWidth = columnWidth }
+    }
     @Published var editingPane: Int?
     /// v0.6：批量重命名窗口、命令面板、文件架
     /// 批量重命名：设为一个模型 = 以表单打开，设为 nil = 关闭（AppKit 表单，见 BatchRenamePanel；不是 @Published，打开 / 关闭不让整个窗口重绘）
@@ -622,6 +632,45 @@ final class AppState: ObservableObject {
         }
         NSWorkspace.shared.open(target)
     }
+    struct ExternalEditor: Identifiable {
+        var id: String { bundleID }
+        let name: String
+        let bundleID: String
+        let appURL: URL
+    }
+    var detectedCodeEditors: [ExternalEditor] {
+        let candidates = [
+            ("Cursor", "com.todesktop.230313mzl4w4u92"),
+            ("Visual Studio Code", "com.microsoft.VSCode"),
+            ("Zed", "dev.zed.Zed"),
+            ("Windsurf", "com.exafunction.windsurf"),
+            ("Sublime Text", "com.sublimetext.4"),
+            ("Xcode", "com.apple.dt.Xcode")
+        ]
+        return candidates.compactMap { name, bid in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) else { return nil }
+            return ExternalEditor(name: name, bundleID: bid, appURL: url)
+        }
+    }
+    func openInEditor(_ target: URL, bundleID: String? = nil) {
+        let u = target.standardizedFileURL
+        if let bid = bundleID, let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+            NSWorkspace.shared.open([u], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+            return
+        }
+        if let first = detectedCodeEditors.first {
+            NSWorkspace.shared.open([u], withApplicationAt: first.appURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+            return
+        }
+        NSWorkspace.shared.open(u)
+    }
+    func openDirSync() {
+        let t0 = panes[0].tab
+        let l = (t0.viewMode == .column && !t0.isGlobalSearch ? t0.columnChain.last : nil) ?? t0.path
+        let t1 = panes.count > 1 ? panes[1].tab : t0
+        let r = (t1.viewMode == .column && !t1.isGlobalSearch ? t1.columnChain.last : nil) ?? t1.path
+        dirSyncReq = DirSyncReq(left: l.standardizedFileURL, right: r.standardizedFileURL)
+    }
     func beginImageBatch(_ urls: [URL]) {
         let imgs = urls.filter { isImageFile($0) }
         guard !imgs.isEmpty else { NSSound.beep(); return }
@@ -878,6 +927,47 @@ final class AppState: ObservableObject {
                 self.reload(dirs: dirs + [self.trashURL], includeBackground: true)
                 if !r.errs.isEmpty { self.showError("无法移到废纸篓", r.errs.joined(separator: "\n"), fda: r.perm) }
                 done?(!r.done.isEmpty)
+            }
+        }
+    }
+    /// 弹出访达样式确认框后永久删除废纸篓中的指定项目
+    func promptDeletePermanently(_ urls: [URL]) {
+        guard !urls.isEmpty else { NSSound.beep(); return }
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = urls.count == 1
+            ? "确定要永久删除“\(urls[0].lastPathComponent)”吗？"
+            : "确定要永久删除这 \(urls.count) 个项目吗？"
+        a.informativeText = "此操作无法撤销。"
+        a.addButton(withTitle: "删除")
+        a.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        deletePermanently(urls)
+    }
+    func deletePermanently(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let p = beginOp("永久删除", count: urls.count, kind: .trash, first: urls[0].lastPathComponent)
+        let dirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+        trashQueue.async {
+            p.markRunning()
+            var removed: [URL] = [], errs: [String] = [], perm = false
+            for u in urls {
+                if p.isCancelled { break }
+                defer { p.step() }
+                do {
+                    try FileManager.default.removeItem(at: u)
+                    removed.append(u)
+                } catch {
+                    errs.append("「\(u.lastPathComponent)」：\(error.localizedDescription)")
+                    perm = perm || isPermissionError(error)
+                }
+            }
+            DispatchQueue.main.async {
+                self.endOp(p)
+                if !removed.isEmpty { self.removeFromLists(removed) }
+                self.reload(dirs: dirs + [self.trashURL], includeBackground: true)
+                self.scheduleVolumeRefresh()
+                if !errs.isEmpty { self.showError("部分项目无法删除", errs.joined(separator: "\n"), fda: perm) }
             }
         }
     }

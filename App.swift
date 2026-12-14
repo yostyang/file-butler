@@ -55,19 +55,26 @@ struct FileButlerApp: App {
                 Button("制作替身") { app.makeAlias(app.activeTab.selectedURLs) }.keyboardShortcut("a", modifiers: [.command, .control])
                 Button("压缩") { app.zip(app.activeTab.selectedURLs) }
                 Button("移到废纸篓") { app.trash(app.activeTab.selectedURLs) }
+                Button("清倒废纸篓…") { app.promptEmptyTrash() }
                 Divider()
                 Button("拷贝到另一栏") { app.copyToOther(move: false) }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(UInt32(NSF5FunctionKey))!)), modifiers: [])
                 Button("移动到另一栏") { app.copyToOther(move: true) }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(UInt32(NSF6FunctionKey))!)), modifiers: [])
+                Button("双栏目录对比与同步…") { app.openDirSync() }.keyboardShortcut("d", modifiers: [.command, .option])
                 Divider()
                 Button("空间分析") { app.sizeReq = SizeReq(url: app.activeTab.path) }.keyboardShortcut("s", modifiers: [.command, .option])
                 Button("在终端中打开") { app.openInTerminal(app.activeTab.path) }
+                if let ed = app.detectedCodeEditors.first {
+                    Button("在 \(ed.name) 中打开") { app.openInEditor(app.activeTab.path, bundleID: ed.bundleID) }
+                }
                 Button(app.isPinned(app.activeTab.path) ? "取消置顶当前文件夹" : "置顶当前文件夹") { app.togglePin() }
                 Button("把当前文件夹加入书签") { app.addBookmark() }.keyboardShortcut("b", modifiers: [.command, .shift])
                 Divider()
                 Button("加入文件架") { app.addToShelf(app.activeTab.selectedURLs) }
                 Button("显示 / 隐藏文件架") { app.shelf.visible.toggle() }
+                Button(app.shelf.floating ? "关闭置顶悬浮文件架" : "弹出置顶悬浮文件架") { app.toggleFloatingShelf() }
                 Button("文件架：拷贝到当前文件夹") { app.shelfTransfer(move: false) }
                 Button("文件架：移动到当前文件夹") { app.shelfTransfer(move: true) }
+                Button("文件架：打包 ZIP 到当前文件夹") { app.shelfZip() }
             }
             CommandMenu("前往") {
                 Button("命令面板…") { app.togglePalette() }.keyboardShortcut("k")

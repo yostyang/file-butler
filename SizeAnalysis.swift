@@ -18,6 +18,77 @@ struct DuplicateGroup: Identifiable {
     var reclaimable: Int64 { size * Int64(max(0, urls.count - 1)) }
 }
 
+struct DevCacheHit: Identifiable, Equatable {
+    var id: String { url.standardizedFileURL.path }
+    let url: URL
+    let category: String
+    let label: String
+    let symbol: String
+    let size: Int64
+    let files: Int
+}
+
+/// 识别常见 AI 模型缓存与开发构建产物目录（纯路径与邻近标记文件匹配，零额外扫描开销）
+func detectDevCacheKind(_ u: URL) -> (category: String, label: String, symbol: String)? {
+    let name = u.lastPathComponent
+    let lower = name.lowercased()
+    let path = u.standardizedFileURL.path
+    let lowerPath = path.lowercased()
+
+    // 1. AI 本地模型与推理缓存
+    if lower == "huggingface" && lowerPath.contains("/.cache/") { return ("AI 模型缓存", "HuggingFace 缓存", "cpu") }
+    if lower == ".ollama" || lowerPath.hasSuffix("/.ollama/models") { return ("AI 模型缓存", "Ollama 本地模型", "cpu") }
+    if lower == ".lmstudio" || lowerPath.hasSuffix("/.cache/lm-studio") { return ("AI 模型缓存", "LM Studio 模型缓存", "cpu") }
+    if (lower == "torch" || lower == "whisper" || lower == "ms-playwright") && (lowerPath.contains("/.cache/") || lowerPath.contains("/caches/")) {
+        return ("AI / 自动化缓存", "\(name) 缓存", "cpu")
+    }
+
+    // 2. 前端与包管理依赖
+    if name == "node_modules" { return ("前端依赖", "Node.js 依赖 (node_modules)", "shippingbox") }
+    if name == ".next" || name == ".nuxt" || name == ".turbo" || name == ".parcel-cache" || name == ".vite" {
+        return ("前端构建缓存", "\(name) 构建缓存", "bolt.horizontal")
+    }
+    if lower == ".pnpm-store" || lower == ".npm" || lower == ".yarn" {
+        return ("包管理器缓存", "\(name) 离线缓存", "shippingbox")
+    }
+
+    // 3. Apple / Xcode / Swift 构建缓存
+    if name == "DerivedData" { return ("Xcode 构建缓存", "Xcode DerivedData", "hammer") }
+    if name == ".build" {
+        let parent = u.deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.appendingPathComponent("Package.swift").path) {
+            return ("Swift 构建缓存", "SwiftPM .build 产物", "hammer")
+        }
+    }
+    if name == "Pods" {
+        let parent = u.deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.appendingPathComponent("Podfile").path) {
+            return ("iOS/macOS 依赖", "CocoaPods (Pods)", "shippingbox")
+        }
+    }
+
+    // 4. Python / Rust / JVM 开发环境与构建目录
+    if name == "__pycache__" || name == ".pytest_cache" || name == ".mypy_cache" || name == ".ruff_cache" {
+        return ("Python 缓存", "Python 字节码/测试缓存 (\(name))", "terminal")
+    }
+    if name == ".venv" || name == "venv" {
+        if FileManager.default.fileExists(atPath: u.appendingPathComponent("pyvenv.cfg").path) {
+            return ("Python 环境", "Python 虚拟环境 (\(name))", "terminal")
+        }
+    }
+    if name == "target" {
+        let parent = u.deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.appendingPathComponent("Cargo.toml").path) {
+            return ("Rust 构建缓存", "Cargo target 构建产物", "hammer")
+        }
+        if FileManager.default.fileExists(atPath: parent.appendingPathComponent("pom.xml").path) {
+            return ("Java 构建缓存", "Maven target 构建产物", "hammer")
+        }
+    }
+    if name == ".gradle" { return ("JVM 构建缓存", "Gradle 缓存 (.gradle)", "hammer") }
+    return nil
+}
+
 func fileCategory(for u: URL) -> (String, String) {
     let ext = u.pathExtension.lowercased()
     if ext == "lrf" { return ("视频", "film") }
@@ -105,6 +176,7 @@ final class SizeScanner: ObservableObject {
     @Published var largestSize: Int64 = 0
     @Published var wasCancelled = false
     @Published var typeBreakdown: [FileTypeStat] = []
+    @Published var devCaches: [DevCacheHit] = []
     @Published var duplicates: [DuplicateGroup] = []
     @Published var scanningDuplicates = false
     @Published var duplicatesScanned = false
@@ -120,17 +192,20 @@ final class SizeScanner: ObservableObject {
     func cancel() { cancelled = true }
     func start(_ url: URL) {
         cancelled = false; scanning = true; root = nil; scannedFiles = 0; scannedBytes = 0; wasCancelled = false
-        typeBreakdown = []; duplicates = []; scanningDuplicates = false; duplicatesScanned = false; filesBySize = [:]
+        typeBreakdown = []; devCaches = []; duplicates = []; scanningDuplicates = false; duplicatesScanned = false; filesBySize = [:]
         DispatchQueue.global(qos: .userInitiated).async {
             var count = 0, bytes: Int64 = 0, lastTick = Date()
             var largest: (URL, Int64)?
             var catStats: [String: (symbol: String, bytes: Int64, count: Int)] = [:]
+            var cacheFound: [DevCacheHit] = []
             var bySize: [Int64: [URL]] = [:]
             let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
             let keySet = Set(keys)
-            func scan(_ u: URL, _ parent: SizeNode?) -> SizeNode {
+            func scan(_ u: URL, _ parent: SizeNode?, insideCache: Bool) -> SizeNode {
                 let node = SizeNode(url: u, name: u.lastPathComponent.isEmpty ? u.path : u.lastPathComponent, isDir: true); node.parent = parent
                 if self.cancelled || (parent != nil && SizeScanner.skip.contains(u.path)) { return node }
+                let matchedCache = (!insideCache && parent != nil) ? detectDevCacheKind(u) : nil
+                let childInsideCache = insideCache || (matchedCache != nil)
                 guard let list = try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: keys, options: []) else { return node }
                 var files: [SizeNode] = []
                 for var c in list {
@@ -139,7 +214,7 @@ final class SizeScanner: ObservableObject {
                     c.removeAllCachedResourceValues()
                     if v?.isSymbolicLink == true { continue }
                     if v?.isDirectory == true {
-                        let ch = scan(c, node); node.size += ch.size; node.files += ch.files; node.children.append(ch)
+                        let ch = scan(c, node, insideCache: childInsideCache); node.size += ch.size; node.files += ch.files; node.children.append(ch)
                     } else {
                         let s = Int64(v?.totalFileAllocatedSize ?? v?.fileAllocatedSize ?? v?.fileSize ?? 0)
                         let f = SizeNode(url: c, name: c.lastPathComponent, isDir: false); f.size = s; f.files = 1; f.parent = node
@@ -152,6 +227,9 @@ final class SizeScanner: ObservableObject {
                         let logicalSize = Int64(v?.fileSize ?? 0)
                         if logicalSize >= 4096 { bySize[logicalSize, default: []].append(c) }
                     }
+                }
+                if let mc = matchedCache, node.size > 0 {
+                    cacheFound.append(DevCacheHit(url: u, category: mc.category, label: mc.label, symbol: mc.symbol, size: node.size, files: node.files))
                 }
                 files.sort { $0.size > $1.size }
                 if files.count > 40 {
@@ -168,7 +246,12 @@ final class SizeScanner: ObservableObject {
                 }
                 return node
             }
-            let r = scan(url, nil)
+            let rootHit = detectDevCacheKind(url)
+            let r = scan(url, nil, insideCache: rootHit != nil)
+            if let rh = rootHit, r.size > 0 {
+                cacheFound.append(DevCacheHit(url: url, category: rh.category, label: rh.label, symbol: rh.symbol, size: r.size, files: r.files))
+            }
+            cacheFound.sort { $0.size > $1.size }
             let stats = catStats.map { FileTypeStat(id: $0.key, name: $0.key, symbol: $0.value.symbol, bytes: $0.value.bytes, count: $0.value.count) }
                 .sorted { $0.bytes > $1.bytes }
             DispatchQueue.main.async {
@@ -176,6 +259,7 @@ final class SizeScanner: ObservableObject {
                 self.scannedFiles = count; self.scannedBytes = bytes
                 self.largestURL = largest?.0; self.largestSize = largest?.1 ?? 0
                 self.typeBreakdown = stats
+                self.devCaches = cacheFound
                 self.filesBySize = bySize
             }
         }
@@ -202,7 +286,7 @@ let sizePalette: [Color] = [Color(red: 0.42, green: 0.36, blue: 0.98), Color(red
 func colorFor(_ n: SizeNode, _ i: Int) -> Color { n.isDir ? sizePalette[i % sizePalette.count] : Color.gray.opacity(0.55) }
 
 struct SizeAnalysisView: View {
-    enum Tab: String, CaseIterable { case folders = "文件夹占用", types = "按类型", duplicates = "重复文件" }
+    enum Tab: String, CaseIterable { case folders = "文件夹占用", types = "按类型", caches = "开发/AI缓存", duplicates = "重复文件" }
     let rootURL: URL
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) var dismiss
@@ -224,7 +308,7 @@ struct SizeAnalysisView: View {
                     Picker("", selection: $tab) {
                         ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 336)
                     .onChange(of: tab) { newTab in
                         if newTab == .duplicates && !scanner.duplicatesScanned && !scanner.scanningDuplicates {
                             scanner.scanDuplicates()
@@ -263,6 +347,9 @@ struct SizeAnalysisView: View {
                     } else if tab == .types {
                         Divider()
                         typeBreakdownView(total: max(1, root.size))
+                    } else if tab == .caches {
+                        Divider()
+                        devCachesView
                     } else {
                         Divider()
                         duplicatesView
@@ -299,6 +386,58 @@ struct SizeAnalysisView: View {
                 .padding(.vertical, 4)
             }
         }.listStyle(.inset)
+    }
+
+    var devCachesView: some View {
+        VStack(spacing: 0) {
+            if scanner.devCaches.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "sparkles").font(.system(size: 32)).foregroundStyle(.green)
+                    Text("当前目录下未发现常见 AI 模型或开发构建缓存（DerivedData / node_modules / .ollama / HuggingFace / .venv / target 等）")
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let totalCache = scanner.devCaches.reduce(Int64(0)) { $0 + $1.size }
+                HStack {
+                    Text("识别到 \(scanner.devCaches.count) 处开发与 AI 缓存目录，共占用 \(fmtBytes(totalCache))（移入废纸篓后支持 ⌥⌘Z 撤销）")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                }.padding(.horizontal, 16).padding(.vertical, 8)
+                Divider()
+                List {
+                    ForEach(scanner.devCaches) { hit in
+                        HStack(spacing: 12) {
+                            Image(systemName: hit.symbol).font(.system(size: 16)).foregroundStyle(accentA).frame(width: 24)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(hit.label).font(.system(size: 13, weight: .semibold))
+                                    Text(hit.category).font(.caption2)
+                                        .padding(.horizontal, 6).padding(.vertical, 1)
+                                        .background(RoundedRectangle(cornerRadius: 4).fill(accentA.opacity(0.12)))
+                                        .foregroundStyle(accentA)
+                                    Text("\(hit.files) 个文件").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Text(hit.url.path).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Text(fmtBytes(hit.size)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                            Button("定位") {
+                                scanner.cancel(); dismiss()
+                                app.go(hit.url.deletingLastPathComponent()); app.activeTab.selection = [hit.url.standardizedFileURL]
+                            }.buttonStyle(.link).font(.caption)
+                            Button("移到废纸篓") {
+                                app.trash([hit.url]) { ok in
+                                    guard ok else { return }
+                                    scanner.devCaches.removeAll { $0.id == hit.id }
+                                    rev += 1
+                                }
+                            }.controlSize(.small)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }.listStyle(.inset)
+            }
+        }
     }
 
     var duplicatesView: some View {

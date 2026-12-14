@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import CoreServices
+import SQLite3
 
 /// v0.6.3 / v0.7 自测：目录监视能在约 1 秒内看到外部对当前文件夹的改动（原地写入、原子保存、新建、删除），
 /// 分栏视图打开的子文件夹和双栏里同一份目录也会更新。只在 /tmp/fb-test 里操作。
@@ -398,5 +399,164 @@ extension SelfTest {
               mergedTrash.err == nil && mergedNames == ["local.txt", "ssd_clip.mp4"],
               "\(mergedNames.sorted())")
         try? fm.removeItem(at: V8)
+
+        // ===== v0.9 自测：双栏目录对比与同步+撤销、SQLite 只读浏览、双文件 Diff、ZIP/TAR 单文件提取、跨目录文件架打包、分栏自适应列宽、开发/AI缓存识别 =====
+        let V9 = root.appendingPathComponent("v09")
+        try? fm.removeItem(at: V9)
+        try? fm.createDirectory(at: V9, withIntermediateDirectories: true)
+
+        // 1) 双栏目录对比与安全同步 + 单步撤销还原
+        let syncL = V9.appendingPathComponent("SyncL"), syncR = V9.appendingPathComponent("SyncR")
+        try? fm.createDirectory(at: syncL.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: syncR, withIntermediateDirectories: true)
+        let tOld = Date(timeIntervalSince1970: 1_700_000_000)
+        let tNew = Date(timeIntervalSince1970: 1_700_003_600)
+        let lOnly = syncL.appendingPathComponent("sub/new_clip.txt")
+        let lShared = syncL.appendingPathComponent("note.txt"), rShared = syncR.appendingPathComponent("note.txt")
+        let lSame = syncL.appendingPathComponent("same.txt"), rSame = syncR.appendingPathComponent("same.txt")
+        let rExtra = syncR.appendingPathComponent("keep_me.txt")
+        try? "new-file".write(to: lOnly, atomically: true, encoding: .utf8)
+        try? "updated-v2".write(to: lShared, atomically: true, encoding: .utf8)
+        try? "old-v1".write(to: rShared, atomically: true, encoding: .utf8)
+        try? "identical".write(to: lSame, atomically: true, encoding: .utf8)
+        try? "identical".write(to: rSame, atomically: true, encoding: .utf8)
+        try? "right-only".write(to: rExtra, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.modificationDate: tNew], ofItemAtPath: lShared.path)
+        try? fm.setAttributes([.modificationDate: tOld], ofItemAtPath: rShared.path)
+        try? fm.setAttributes([.modificationDate: tOld], ofItemAtPath: lSame.path)
+        try? fm.setAttributes([.modificationDate: tOld], ofItemAtPath: rSame.path)
+
+        let diffList = DirDiffEngine.compare(left: syncL, right: syncR, direction: .leftToRight, recursive: true, deleteExtraneous: false)
+        let byRel = Dictionary(uniqueKeysWithValues: diffList.map { ($0.relPath, $0) })
+        check("双栏目录对比：准确分类仅左栏、左栏较新、仅右栏与两侧一致，且默认不勾选删除右栏多余项",
+              byRel["sub/new_clip.txt"]?.status == .onlyLeft &&
+              byRel["note.txt"]?.status == .leftNewer &&
+              byRel["same.txt"]?.status == .identical &&
+              byRel["keep_me.txt"]?.status == .onlyRight &&
+              byRel["keep_me.txt"]?.selected == false,
+              "\(diffList.map { "\($0.relPath):\($0.status.rawValue)" })")
+
+        let execRes = DirDiffEngine.execute(entries: diffList, leftRoot: syncL, rightRoot: syncR, direction: .leftToRight, deleteExtraneous: false)
+        let syncedNote = (try? String(contentsOf: rShared, encoding: .utf8)) ?? ""
+        check("双栏安全同步：新增子目录文件、覆盖旧版（旧版进废纸篓）且保留目标多余项",
+              execRes.errs.isEmpty && execRes.copied == 1 && execRes.overwritten == 1 &&
+              fm.fileExists(atPath: syncR.appendingPathComponent("sub/new_clip.txt").path) &&
+              syncedNote == "updated-v2" && fm.fileExists(atPath: rExtra.path),
+              "copied=\(execRes.copied) ow=\(execRes.overwritten) errs=\(execRes.errs)")
+
+        if let syncUndo = execRes.undoOp, let inv = try? FileOps.undoWithInverse(syncUndo) {
+            let revertedNote = (try? String(contentsOf: rShared, encoding: .utf8)) ?? ""
+            check("双栏安全同步：单步撤销后移除新拷入子目录并将被覆盖文件无损还原为旧版",
+                  !fm.fileExists(atPath: syncR.appendingPathComponent("sub").path) && revertedNote == "old-v1",
+                  "reverted=\(revertedNote)")
+            for t in inv.trashed where t.path.contains("/.Trash") { try? fm.removeItem(at: t) }
+        } else {
+            check("双栏安全同步：单步撤销后移除新拷入子目录并将被覆盖文件无损还原为旧版", false, "undo 失败")
+        }
+
+        // 2) SQLite 只读表浏览
+        let dbURL = V9.appendingPathComponent("test.sqlite")
+        var rawDB: OpaquePointer?
+        if sqlite3_open(dbURL.path, &rawDB) == SQLITE_OK, let rawDB = rawDB {
+            _ = sqlite3_exec(rawDB, "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT); INSERT INTO items VALUES (1, '相机素材', NULL), (2, '工程备份', 'SSD');", nil, nil, nil)
+            sqlite3_close(rawDB)
+        }
+        let sqlPage = SQLiteInspector.loadTable(dbURL)
+        check("SQLite 只读预览：识别魔数、读取表结构主键与分页数据",
+              RichPreviewKind.detect(dbURL) == .sqlite &&
+              sqlPage.tables == ["items"] &&
+              sqlPage.totalRows == 2 &&
+              sqlPage.columns.first?.isPK == true &&
+              sqlPage.rows.first == ["1", "相机素材", "NULL"],
+              "tables=\(sqlPage.tables) rows=\(sqlPage.rows)")
+
+        // 3) 双文本文件原生行级 Diff
+        let textDiff = computeUnifiedDiff(oldText: "alpha\nold_line\nomega", newText: "alpha\nnew_a\nnew_b\nomega", contextLines: nil)
+        check("双文件行级 Diff：基于 CollectionDifference 准确统计增删行",
+              textDiff.addedCount == 2 && textDiff.removedCount == 1 &&
+              textDiff.lines.contains(.removed(oldLine: 2, text: "old_line")) &&
+              textDiff.lines.contains(.added(newLine: 2, text: "new_a")),
+              "+\(textDiff.addedCount) -\(textDiff.removedCount)")
+
+        // 4) ZIP / TAR 单文件提取与路径穿越防护 + 跨目录文件架打包 ZIP
+        let dirA = V9.appendingPathComponent("DirA"), dirB = V9.appendingPathComponent("DirB"), extOut = V9.appendingPathComponent("ExtractOut")
+        try? fm.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: extOut, withIntermediateDirectories: true)
+        let fA = dirA.appendingPathComponent("same.txt"), fB = dirB.appendingPathComponent("same.txt"), fPick = dirB.appendingPathComponent("pick_me.md")
+        try? "from-A".write(to: fA, atomically: true, encoding: .utf8)
+        try? "from-B".write(to: fB, atomically: true, encoding: .utf8)
+        try? "# Picked".write(to: fPick, atomically: true, encoding: .utf8)
+        if let shelfZipURL = try? FileOps.zipToDirectory([fA, fB, fPick], in: V9) {
+            let zEntries = listArchiveEntries(shelfZipURL, format: .zip)
+            let extracted = (try? extractArchiveEntries(archive: shelfZipURL, format: .zip, entryNames: ["pick_me.md"], to: extOut)) ?? []
+            var blockedTraversal = false
+            do { _ = try extractArchiveEntries(archive: shelfZipURL, format: .zip, entryNames: ["../evil.txt"], to: extOut) }
+            catch { blockedTraversal = true }
+            check("文件架跨目录打包 ZIP 与归档单文件提取：同名自动避让、仅提取单文件并拦截 .. 路径穿越",
+                  zEntries.totalFiles == 3 && extracted.count == 1 &&
+                  (try? String(contentsOf: extracted[0], encoding: .utf8)) == "# Picked" &&
+                  !fm.fileExists(atPath: extOut.appendingPathComponent("same.txt").path) &&
+                  blockedTraversal,
+                  "total=\(zEntries.totalFiles) extracted=\(extracted.map { $0.lastPathComponent }) blocked=\(blockedTraversal)")
+        } else {
+            check("文件架跨目录打包 ZIP 与归档单文件提取：同名自动避让、仅提取单文件并拦截 .. 路径穿越", false, "zipToDirectory 失败")
+        }
+
+        // TAR.GZ 归档识别与单文件提取
+        let tarURL = V9.appendingPathComponent("bundle.tar.gz")
+        let tp = Process()
+        tp.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tp.currentDirectoryURL = dirB
+        tp.arguments = ["-czf", tarURL.path, "same.txt", "pick_me.md"]
+        try? tp.run(); tp.waitUntilExit()
+        let tList = listArchiveEntries(tarURL, format: .tar)
+        let tExtracted = (try? extractArchiveEntries(archive: tarURL, format: .tar, entryNames: ["same.txt"], to: extOut)) ?? []
+        check("TAR 归档预览与单文件提取：识别 .tar.gz 并按需提取指定条目",
+              RichPreviewKind.detect(tarURL) == .archive(.tar) && tList.totalFiles == 2 &&
+              tExtracted.count == 1 && (try? String(contentsOf: tExtracted[0], encoding: .utf8)) == "from-B",
+              "entries=\(tList.entries.map { $0.name })")
+
+        // 5) 分栏自适应列宽计算
+        let longItem = FileItem(url: URL(fileURLWithPath: "/tmp/超长文件名_DJI_20261213_4K60FPS_运动相机原始素材片段_0001.MP4"),
+                                name: "超长文件名_DJI_20261213_4K60FPS_运动相机原始素材片段_0001.MP4",
+                                isDir: false, isPackage: false, size: 100, modified: now, created: now, kind: "影片", hidden: false, tags: ["红色"])
+        let autoW = ColumnLayout.autoFitWidth(for: [longItem])
+        let overrideLayout = ColumnLayout(paneWidth: 900, columns: 2, preview: false, defaultWidth: 230, overrides: [0: autoW])
+        check("分栏智能列宽：按最长文件名计算自适应宽度并更新分栏总宽",
+              autoW > 280 && autoW <= ColumnLayout.maxColumnWidth && overrideLayout.widths == [autoW, 230],
+              "autoW=\(autoW)")
+
+        // 6) 开发与 AI 缓存目录识别 + 列表文件夹大小有界计算
+        let hfDir = V9.appendingPathComponent(".cache/huggingface")
+        let nmDir = V9.appendingPathComponent("web/node_modules")
+        let rustProj = V9.appendingPathComponent("rust-app")
+        let rustTarget = rustProj.appendingPathComponent("target")
+        let plainTarget = V9.appendingPathComponent("plain/target")
+        for d in [hfDir, nmDir, rustTarget, plainTarget] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try? "[package]".write(to: rustProj.appendingPathComponent("Cargo.toml"), atomically: true, encoding: .utf8)
+        try? Data(repeating: 0x33, count: 8192).write(to: nmDir.appendingPathComponent("pkg.bin"))
+        let szCalc = FolderSizeCache.computeSync(nmDir)
+        check("开发与 AI 缓存识别 + 文件夹大小限流统计：准确识别 HuggingFace/node_modules/Cargo target 且不误报普通 target",
+              detectDevCacheKind(hfDir)?.category == "AI 模型缓存" &&
+              detectDevCacheKind(nmDir)?.category == "前端依赖" &&
+              detectDevCacheKind(rustTarget)?.category == "Rust 构建缓存" &&
+              detectDevCacheKind(plainTarget) == nil &&
+              szCalc.bytes >= 8192 && !szCalc.capped,
+              "bytes=\(szCalc.bytes)")
+
+        // 7) 废纸篓右键菜单：文件与空白处均包含「清倒废纸篓…」，文件右键显示「立即删除…」而非「移到废纸篓」
+        let trashTab = TabModel(path: app.trashURL, app: app, mode: .list)
+        let trashSample = app.trashURL.appendingPathComponent("sample.mp4")
+        let trashItemMenu = specTitles(contextSpec(app: app, tab: trashTab, pane: 0, urls: [trashSample]))
+        let trashBgMenu = specTitles(contextSpec(app: app, tab: trashTab, pane: 0, urls: [], bgDir: app.trashURL))
+        check("废纸篓右键菜单：文件与空白处均提供「清倒废纸篓…」，文件右键显示「立即删除…」而非「移到废纸篓」",
+              trashItemMenu.contains("立即删除…") &&
+              trashItemMenu.contains(where: { $0.contains("清倒废纸篓…") }) &&
+              !trashItemMenu.contains("移到废纸篓") &&
+              trashBgMenu.contains(where: { $0.contains("清倒废纸篓…") }),
+              "item=\(trashItemMenu.prefix(8)) bg=\(trashBgMenu.prefix(4))")
+
+        try? fm.removeItem(at: V9)
     }
 }

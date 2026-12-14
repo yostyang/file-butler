@@ -383,6 +383,67 @@ enum FileOps {
         }
         return out
     }
+    /// 把来自任意不同文件夹的多个项目一起打包到目标文件夹（APFS 同卷采用写时复制快速暂存，支持跨目录收集后一键打包 ZIP）
+    static func zipToDirectory(_ urls: [URL], in destDir: URL, defaultName: String = "文件架归档.zip") throws -> URL {
+        let valid = withoutNested(urls.filter { fm.fileExists(atPath: $0.path) })
+        guard let first = valid.first else { throw FBError("没有可压缩的项目。") }
+        let targetDir = destDir.standardizedFileURL
+        if valid.count == 1 {
+            let out = uniqueURL(in: targetDir, name: first.lastPathComponent + ".zip", copy: false)
+            let p = Process(), errPipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            p.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", first.path, out.path]
+            p.standardError = errPipe; p.standardOutput = FileHandle.nullDevice
+            try p.run()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else {
+                try? fm.removeItem(at: out)
+                throw FBError("压缩失败：\(String(data: errData, encoding: .utf8) ?? "")")
+            }
+            return out
+        }
+        let sameParent = valid.allSatisfy { $0.deletingLastPathComponent().standardizedFileURL.path == first.deletingLastPathComponent().standardizedFileURL.path }
+        let out = uniqueURL(in: targetDir, name: defaultName, copy: false)
+        if sameParent {
+            let p = Process(), errPipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            p.currentDirectoryURL = first.deletingLastPathComponent().standardizedFileURL
+            p.arguments = ["-r", "-y", "-q", out.path] + valid.map { "./" + $0.lastPathComponent }
+            p.standardError = errPipe; p.standardOutput = FileHandle.nullDevice
+            try p.run()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else {
+                try? fm.removeItem(at: out)
+                throw FBError("压缩失败：\(String(data: errData, encoding: .utf8) ?? "")")
+            }
+            return out
+        }
+        // 跨目录项目：先暂存到临时目录（处理不同目录同名文件冲突），打包后立即清理临时目录
+        let stage = fm.temporaryDirectory.appendingPathComponent("fb-shelfzip-\(UUID().uuidString)")
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stage) }
+        var stagedNames: [String] = []
+        for u in valid {
+            let dst = uniqueURL(in: stage, name: u.lastPathComponent, copy: false)
+            try fm.copyItem(at: u, to: dst)
+            stagedNames.append("./" + dst.lastPathComponent)
+        }
+        let p = Process(), errPipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        p.currentDirectoryURL = stage
+        p.arguments = ["-r", "-y", "-q", out.path] + stagedNames
+        p.standardError = errPipe; p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            try? fm.removeItem(at: out)
+            throw FBError("压缩失败：\(String(data: errData, encoding: .utf8) ?? "")")
+        }
+        return out
+    }
 }
 
 extension URL {

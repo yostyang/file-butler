@@ -35,6 +35,7 @@ struct ContentView: View {
         .sheet(item: $app.renameReq, onDismiss: { app.focusActiveTable() }) { r in RenameSheet(url: r.url).environmentObject(app) }
         .sheet(item: $app.sizeReq, onDismiss: { app.focusActiveTable() }) { r in SizeAnalysisView(rootURL: r.url).environmentObject(app) }
         .sheet(item: $app.imageBatchReq, onDismiss: { app.focusActiveTable() }) { r in ImageBatchSheet(urls: r.urls).environmentObject(app) }
+        .sheet(item: $app.dirSyncReq, onDismiss: { app.focusActiveTable() }) { r in DirSyncSheet(req: r, showHidden: app.showHidden).environmentObject(app) }
         .alert(app.alert?.title ?? "", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             if app.alert?.fda == true { Button("打开完全磁盘访问权限设置") { NSWorkspace.shared.open(fdaURL) } }
             Button("好", role: .cancel) {}
@@ -122,6 +123,7 @@ struct CompactToolbarActions: View {
         e += [.sep,
               .item(a.showPreview ? "隐藏预览" : "显示预览", nil, false, true) { a.showPreview.toggle() },
               .item(a.showHidden ? "不显示隐藏文件" : "显示隐藏文件", nil, false, true) { a.showHidden.toggle() },
+              .item("双栏目录对比与同步…", nil, false, true) { a.openDirSync() },
               .item("空间分析", nil, false, true) { a.sizeReq = SizeReq(url: t.path) },
               .item("把当前文件夹加入书签", nil, false, true) { a.addBookmark(t.path) }]
         let m = NSMenu(); fillMenu(m, e, app: a)
@@ -194,6 +196,7 @@ struct MoreMenu: View {
         e += [.sep,
               .item(a.showPreview ? "隐藏预览" : "显示预览", nil, false, true) { a.showPreview.toggle() },
               .item(a.showHidden ? "不显示隐藏文件" : "显示隐藏文件", nil, false, true) { a.showHidden.toggle() },
+              .item("双栏目录对比与同步…", nil, false, true) { a.openDirSync() },
               .item("空间分析", nil, false, true) { a.sizeReq = SizeReq(url: t.path) },
               .item("把当前文件夹加入书签", nil, false, true) { a.addBookmark(t.path) }]
         let m = NSMenu(); fillMenu(m, e, app: a)

@@ -48,12 +48,18 @@ func sym(_ s: String) -> NSImage? { NSImage(systemSymbolName: s, accessibilityDe
 func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: URL? = nil) -> [MEntry] {
     var m: [MEntry] = []
     let other = app.panes[1 - pane].tab.path
+    let inTrash = samePath(tab.path, app.trashURL) || (bgDir != nil && samePath(bgDir!, app.trashURL))
     if urls.isEmpty {
         let dir = bgDir ?? tab.path
-        let n = pasteboardFileCount()
-        m.append(.item("新建文件夹", nil, false, !tab.isGlobalSearch) { app.active = pane; app.newFolder(in: dir) })
-        m.append(.item(n > 1 ? "粘贴 \(n) 个项目" : "粘贴项目", nil, false, n > 0 && !tab.isGlobalSearch) { app.active = pane; app.paste(into: dir) })
-        m.append(.sep)
+        if inTrash {
+            m.append(.item("清倒废纸篓…", sym("trash.slash"), false, !tab.display.isEmpty) { app.promptEmptyTrash() })
+            m.append(.sep)
+        } else {
+            let n = pasteboardFileCount()
+            m.append(.item("新建文件夹", nil, false, !tab.isGlobalSearch) { app.active = pane; app.newFolder(in: dir) })
+            m.append(.item(n > 1 ? "粘贴 \(n) 个项目" : "粘贴项目", nil, false, n > 0 && !tab.isGlobalSearch) { app.active = pane; app.paste(into: dir) })
+            m.append(.sep)
+        }
         m.append(.item("显示简介", nil, false, true) { app.active = pane; tab.selection = dir.standardizedFileURL.path == tab.path.standardizedFileURL.path ? [] : [dir]; app.showPreview = true })
         m.append(.sep)
         m.append(.sub("显示", ViewMode.allCases.map { v in .item(v.title, nil, tab.viewMode == v, true) { app.active = pane; app.setViewMode(v) } }))
@@ -63,15 +69,23 @@ func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: UR
                       + [.sep, .item("升序", nil, tab.asc, true) { tab.setSort(tab.sortKey, asc: true) }, .item("降序", nil, !tab.asc, true) { tab.setSort(tab.sortKey, asc: false) }]))
         m.append(.item("查看显示选项", nil, false, true) { app.showViewOptions = true })
         m.append(.sep)
-        m.append(.sub("文件管家", [
+        var fbSub: [MEntry] = [
             .item("在访达中显示", nil, false, true) { NSWorkspace.shared.activateFileViewerSelecting([dir]) },
             .item("在终端中打开", nil, false, true) { app.openInTerminal(dir) },
+        ]
+        for ed in app.detectedCodeEditors.prefix(3) {
+            fbSub.append(.item("在 \(ed.name) 中打开", nil, false, true) { app.openInEditor(dir, bundleID: ed.bundleID) })
+        }
+        fbSub += [
             .item("拷贝路径", nil, false, true) { copyPaths([dir]) },
             .item(app.isPinned(dir) ? "取消置顶" : "置顶到侧边栏", nil, false, true) { app.togglePin(dir) },
             .item("加入书签", nil, false, true) { app.addBookmark(dir) },
             .item("保存当前布局…", nil, false, true) { app.promptSaveLayout() },
+            .item("双栏目录对比与同步…", nil, false, true) { app.openDirSync() },
             .item("空间分析", nil, false, true) { app.sizeReq = SizeReq(url: dir) },
-            .item(app.showHidden ? "不显示隐藏文件" : "显示隐藏文件", nil, false, true) { app.showHidden.toggle() }]))
+            .item(app.showHidden ? "不显示隐藏文件" : "显示隐藏文件", nil, false, true) { app.showHidden.toggle() }
+        ]
+        m.append(.sub("文件管家", fbSub))
         return m
     }
     let items = urls.map(makeItem)
@@ -85,7 +99,12 @@ func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: UR
     }
     m.append(.sub("打开方式", openWithEntries(urls, app: app)))
     m.append(.sep)
-    m.append(.item("移到废纸篓", nil, false, true) { app.trash(urls) })
+    if inTrash {
+        m.append(.item("立即删除…", sym("trash.fill"), false, true) { app.promptDeletePermanently(urls) })
+        m.append(.item("清倒废纸篓…", sym("trash.slash"), false, !tab.display.isEmpty) { app.promptEmptyTrash() })
+    } else {
+        m.append(.item("移到废纸篓", nil, false, true) { app.trash(urls) })
+    }
     m.append(.sep)
     m.append(.item("显示简介", nil, false, true) { app.active = pane; app.showPreview = true })
     // 访达：选中多个项目时是「重新命名 N 个项目…」（批量重命名）
@@ -123,6 +142,9 @@ func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: UR
         extra.append(.item(pinned ? "取消置顶" : "置顶到侧边栏", sym(pinned ? "pin.slash" : "pin"), false, true) { app.togglePin(urls[0]) })
         extra.append(.item("加入书签", sym("bookmark"), false, true) { app.addBookmark(urls[0]) })
         extra.append(.item("在终端中打开", sym("terminal"), false, true) { app.openInTerminal(urls[0]) })
+        if let ed = app.detectedCodeEditors.first {
+            extra.append(.item("在 \(ed.name) 中打开", sym("chevron.left.forwardslash.chevron.right"), false, true) { app.openInEditor(urls[0], bundleID: ed.bundleID) })
+        }
         extra.append(.item("空间分析", sym("chart.pie"), false, true) { app.sizeReq = SizeReq(url: urls[0]) })
     }
     m += extra
@@ -431,6 +453,7 @@ struct ViewOptionsSheet: View {
             HStack { Text("图标大小"); Slider(value: $app.iconSize, in: 32...256, step: 8); Text("\(Int(app.iconSize))").monospacedDigit().frame(width: 34) }
             Toggle("显示预览栏", isOn: $app.showPreview)
             Toggle("显示隐藏文件", isOn: $app.showHidden)
+            Toggle("列表中计算文件夹大小", isOn: $app.calcFolderSizes)
             HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
         }.padding(20).frame(width: 360)
     }

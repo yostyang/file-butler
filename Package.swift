@@ -34,6 +34,7 @@ let package = Package(
                 "Bench.swift",
                 "Browse.swift",
                 "Controller.swift",
+                "DirSync.swift",
                 "FastSearch.swift",
                 "FileOps.swift",
                 "FileTable.swift",

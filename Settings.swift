@@ -23,6 +23,8 @@ enum Settings {
         static let savedLayouts = "savedLayouts"
         static let listColumns = "listColumns"
         static let shelfItems = "shelfItems"
+        static let calcFolderSizes = "calcFolderSizes"
+        static let columnBrowserWidth = "columnBrowserWidth"
         static func paneTabs(_ i: Int) -> String { "pane\(i)Tabs" }
         static func paneModes(_ i: Int) -> String { "pane\(i)Modes" }
         static func paneCur(_ i: Int) -> String { "pane\(i)Cur" }
@@ -131,5 +133,20 @@ enum Settings {
     }
     static func setStringList(_ list: [String], forKey key: String) {
         ud.set(list, forKey: key)
+    }
+    /// 列表视图可选异步计算文件夹大小（默认关闭，与访达「计算所有大小」一致，保证默认零后台递归 IO）
+    static var calcFolderSizes: Bool {
+        get { ud.bool(forKey: Key.calcFolderSizes) }
+        set { ud.set(newValue, forKey: Key.calcFolderSizes) }
+    }
+    /// 分栏视图用户自定义列宽（默认 230pt）
+    static var columnBrowserWidth: CGFloat {
+        get {
+            let w = ud.double(forKey: Key.columnBrowserWidth)
+            return w >= 160 && w <= 560 ? CGFloat(w) : 230
+        }
+        set {
+            ud.set(Double(max(160, min(560, newValue))), forKey: Key.columnBrowserWidth)
+        }
     }
 }

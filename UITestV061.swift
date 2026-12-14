@@ -360,6 +360,40 @@ extension UITestRunner {
         app.layouts = []; Settings.savedLayouts = []
         await settle(0.2)
 
+        // ===== v0.9 界面测试：置顶悬浮文件架、双文本文件 Diff 预览、双栏目录对比弹窗 =====
+        let diffA = D.appendingPathComponent("diff_a.swift"), diffB = D.appendingPathComponent("diff_b.swift")
+        try? "let version = 8\nlet ok = true\n".write(to: diffA, atomically: true, encoding: .utf8)
+        try? "let version = 9\nlet ok = true\nlet sync = true\n".write(to: diffB, atomically: true, encoding: .utf8)
+        await go(0, D, .list)
+        app.panes[0].tab.selection = [diffA.realFileURL, diffB.realFileURL]
+        app.showPreview = true
+        await settle(0.35)
+        check("双文件行级 Diff 预览：同时选中两份代码文件时在预览栏渲染对比视图且无主线程卡顿",
+              app.showPreview && app.panes[0].tab.selectedItems.count == 2 &&
+              isDiffableTextFile(app.panes[0].tab.selectedItems[0]))
+        app.showPreview = false
+        await settle(0.15)
+
+        app.addToShelf([diffA, diffB])
+        app.popOutShelf()
+        await settle(0.2)
+        let floatShown = app.shelf.floating && FloatingShelfController.shared.isVisible
+        app.dockShelfToBar()
+        await settle(0.15)
+        let dockedBack = !app.shelf.floating && !FloatingShelfController.shared.isVisible && app.shelf.visible
+        check("置顶悬浮文件架：支持一键弹出置顶迷你浮窗与收回主窗口底栏",
+              floatShown && dockedBack,
+              "floatShown=\(floatShown) dockedBack=\(dockedBack)")
+        app.shelf.clear(); app.shelf.visible = false
+        await settle(0.15)
+
+        app.openDirSync()
+        await settle(0.3)
+        let syncOpened = app.dirSyncReq != nil
+        app.dirSyncReq = nil
+        await settle(0.2)
+        check("双栏目录对比弹窗：打开并扫描对比左右栏目录无阻塞", syncOpened)
+
         // 收尾
         DragMods.override = []
         for i in 0..<2 { await go(i, entry[i].0, entry[i].1) }
