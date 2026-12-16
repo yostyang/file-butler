@@ -170,7 +170,7 @@ final class PaneController: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDe
         let names: [(URL, String)] = col ? columnItems(k).map { ($0.url, $0.name) } : tab.display.map { ($0.url, $0.name) }
         let order = col ? names.map { $0.0 } : visualOrder()
         let byURL = Dictionary(names.map { ($0.0, $0.1) }, uniquingKeysWith: { a, _ in a })
-        guard let hit = order.first(where: { (byURL[$0] ?? "").lowercased().hasPrefix(typeBuf) }) else { return true }
+        guard let hit = order.first(where: { PinyinMatcher.matchesPrefix(typeBuf, in: byURL[$0] ?? "") }) else { return true }
         if col { columnSelect(hit, at: k) } else { tab.selection = [hit]; tab.anchor = hit }
         return true
     }

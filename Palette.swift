@@ -38,8 +38,9 @@ enum PaletteEngine {
         let a = Array(ss), b = Array(q)
         var j = 0, last = -1, gaps = 0
         for (i, c) in a.enumerated() where j < b.count { if c == b[j] { if last >= 0 { gaps += i - last - 1 }; last = i; j += 1 } }
-        guard j == b.count else { return nil }
-        return max(1, 300 - gaps * 5 - min(a.count, 100))
+        let fuzzy: Int? = (j == b.count) ? max(1, 300 - gaps * 5 - min(a.count, 100)) : nil
+        if let py = PinyinMatcher.score(q, s) { return max(fuzzy ?? 0, py) }
+        return fuzzy
     }
     static func abbreviate(_ p: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
@@ -57,8 +58,15 @@ enum PaletteEngine {
         let tab = app.activeTab, sel = tab.selectedURLs, home = FileManager.default.homeDirectoryForCurrentUser
         var c: [PaletteCommand] = []
         func add(_ t: String, _ k: String, _ s: String, _ sc: String = "", _ r: @escaping () -> Void) { c.append(PaletteCommand(title: t, keywords: k, symbol: s, shortcut: sc, run: r)) }
-        if !tab.isGlobalSearch { add("新建文件夹", "new folder xjwjj", "folder.badge.plus", "⇧⌘N") { app.newFolder() } }
+        if !tab.isGlobalSearch {
+            add("新建文件夹", "new folder xjwjj", "folder.badge.plus", "⇧⌘N") { app.newFolder() }
+            add("新建 Markdown 文件 (.md)", "new file markdown md xjwj", "doc.badge.plus") { app.newFile(.markdown) }
+            add("新建纯文本文件 (.txt)", "new file text txt xjwj", "doc.badge.plus") { app.newFile(.text) }
+        }
         add("新建标签页", "new tab", "plus.square.on.square", "⌘T") { app.newTab() }
+        if !app.panes[app.active].closedTabs.isEmpty {
+            add("重新打开关闭的标签页", "reopen closed tab 恢复 标签页", "arrow.uturn.left.square", "⇧⌘T") { _ = app.reopenClosedTab() }
+        }
         for (i, m) in ViewMode.allCases.enumerated() where tab.viewMode != m {
             add("\(m.title)显示方式", "view \(m.rawValue) 视图 显示", m.symbol, "⌘\(i + 1)") { app.setViewMode(m) }
         }
@@ -190,7 +198,7 @@ enum PaletteEngine {
             let v = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
             let isDir = (v?.isDirectory ?? false) && !(v?.isPackage ?? false)
             if isDir && (e.level >= maxDepth || skip.contains(u.standardizedFileURL.path)) { e.skipDescendants() }
-            if u.lastPathComponent.localizedCaseInsensitiveContains(q) {
+            if PinyinMatcher.matches(q, in: u.lastPathComponent) {
                 hits.append(FileCand(url: u.standardizedFileURL, isDir: isDir, source: "子文件夹"))
             }
         }

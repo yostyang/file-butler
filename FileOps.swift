@@ -273,6 +273,33 @@ enum FileOps {
         try fm.createDirectory(at: u, withIntermediateDirectories: false)
         return u
     }
+    enum FileTemplate: String, CaseIterable {
+        case markdown = "Markdown 文稿 (.md)"
+        case text = "纯文本 (.txt)"
+        case json = "JSON 配置 (.json)"
+        case shell = "Shell 脚本 (.sh)"
+        var defaultName: String {
+            switch self {
+            case .markdown: return "未命名.md"
+            case .text: return "未命名.txt"
+            case .json: return "未命名.json"
+            case .shell: return "未命名.sh"
+            }
+        }
+        var initialContent: String {
+            switch self {
+            case .markdown: return "# \n"
+            case .text: return ""
+            case .json: return "{\n  \n}\n"
+            case .shell: return "#!/bin/bash\n"
+            }
+        }
+    }
+    static func newFile(in dir: URL, template: FileTemplate) throws -> URL {
+        let dst = uniqueURL(in: dir, name: template.defaultName, copy: false)
+        try template.initialContent.write(to: dst, atomically: true, encoding: .utf8)
+        return dst
+    }
     /// 访达的「用所选项目新建文件夹」：在第一个项目所在的文件夹里新建「新建文件夹包含项目」，把所选项目移进去。
     static func newFolderWithItems(_ urls: [URL]) throws -> (folder: URL, moved: [(URL, URL)]) {
         guard let first = urls.first else { throw FBError("没有选中项目。") }

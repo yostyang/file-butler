@@ -2,6 +2,203 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+// MARK: - v0.9.1 纯原生中文拼音全拼 / 首字母匹配（系统 CFStringTransform + NSCache 懒缓存，零外部词库、空闲 0% CPU）
+enum PinyinMatcher {
+    private final class Entry: NSObject {
+        let full: String
+        let initials: String
+        init(full: String, initials: String) { self.full = full; self.initials = initials }
+    }
+    private static let cache: NSCache<NSString, Entry> = {
+        let c = NSCache<NSString, Entry>()
+        c.countLimit = 4000
+        return c
+    }()
+
+    static func isASCIIQuery(_ q: String) -> Bool {
+        guard !q.isEmpty else { return false }
+        var hasLetter = false
+        for s in q.unicodeScalars {
+            if !s.isASCII { return false }
+            if (s.value >= 65 && s.value <= 90) || (s.value >= 97 && s.value <= 122) { hasLetter = true }
+        }
+        return hasLetter
+    }
+
+    static func containsCJK(_ s: String) -> Bool {
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF) { return true }
+        }
+        return false
+    }
+
+    private static func keys(for text: String) -> Entry {
+        let k = text as NSString
+        if let hit = cache.object(forKey: k) { return hit }
+        var full = ""
+        var initials = ""
+        full.reserveCapacity(text.count * 3)
+        initials.reserveCapacity(text.count)
+        let mutable = NSMutableString()
+        for ch in text {
+            let isHan = ch.unicodeScalars.first.map { ($0.value >= 0x4E00 && $0.value <= 0x9FFF) || ($0.value >= 0x3400 && $0.value <= 0x4DBF) } ?? false
+            if isHan {
+                mutable.setString(String(ch))
+                CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+                CFStringTransform(mutable, nil, kCFStringTransformStripCombiningMarks, false)
+                let py = (mutable as String).lowercased().trimmingCharacters(in: .whitespaces)
+                if !py.isEmpty {
+                    full.append(py)
+                    if let f = py.first { initials.append(f) }
+                }
+            } else {
+                let low = String(ch).lowercased()
+                full.append(low)
+                if ch.isLetter || ch.isNumber { initials.append(low) }
+            }
+        }
+        let e = Entry(full: full, initials: initials)
+        cache.setObject(e, forKey: k)
+        return e
+    }
+
+    /// 匹配分数（供命令面板排序）：全拼/首字母匹配返回 460~740，不匹配返回 nil
+    static func score(_ rawQ: String, _ target: String) -> Int? {
+        let q = rawQ.trimmingCharacters(in: .whitespaces).lowercased()
+        guard isASCIIQuery(q), containsCJK(target) else { return nil }
+        let e = keys(for: target)
+        if e.initials == q || e.full == q { return 740 }
+        if e.initials.hasPrefix(q) { return 680 - min(target.count, 100) }
+        if e.full.hasPrefix(q) { return 640 - min(target.count, 100) }
+        if let r = e.initials.range(of: q) {
+            return 520 - min(e.initials.distance(from: e.initials.startIndex, to: r.lowerBound), 100)
+        }
+        if let r = e.full.range(of: q) {
+            return 460 - min(e.full.distance(from: e.full.startIndex, to: r.lowerBound), 100)
+        }
+        return nil
+    }
+
+    static func matches(_ rawQ: String, in target: String) -> Bool {
+        if target.localizedCaseInsensitiveContains(rawQ) { return true }
+        return score(rawQ, target) != nil
+    }
+
+    static func matchesPrefix(_ rawQ: String, in target: String) -> Bool {
+        let q = rawQ.lowercased()
+        if target.lowercased().hasPrefix(q) { return true }
+        guard isASCIIQuery(q), containsCJK(target) else { return false }
+        let e = keys(for: target)
+        return e.initials.hasPrefix(q) || e.full.hasPrefix(q)
+    }
+}
+
+// MARK: - v0.9.1 纯本地自然语言搜索条件解析（零模型延迟、纯离线）
+struct NaturalSearchPlan: Equatable {
+    let summary: String
+    let criteria: [SearchCriterion]
+    let residualText: String
+    let highConfidence: Bool
+}
+
+func parseNaturalQuery(_ raw: String) -> NaturalSearchPlan? {
+    var rest = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rest.isEmpty else { return nil }
+    var criteria: [SearchCriterion] = []
+    var labels: [String] = []
+    var hasTimeOrSize = false
+
+    func consumeRegex(_ pattern: String, _ handle: ([String]) -> Void) {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return }
+        let ns = rest as NSString
+        guard let m = re.firstMatch(in: rest, range: NSRange(location: 0, length: ns.length)) else { return }
+        var groups: [String] = []
+        for i in 0..<m.numberOfRanges {
+            let r = m.range(at: i)
+            groups.append(r.location != NSNotFound ? ns.substring(with: r) : "")
+        }
+        handle(groups)
+        rest = ns.replacingCharacters(in: m.range, with: " ")
+    }
+
+    // 1. 大小条件（如 "> 100MB" / "大于 500M" / "小于 10KB" / "大文件"）
+    consumeRegex("(大于|超过|>=|>)\\s*(\\d+(?:\\.\\d+)?)\\s*(gb|g|mb|m|kb|k)\\b") { g in
+        if let val = Double(g[2]) {
+            let uStr = g[3].lowercased()
+            let (uName, mult): (String, Double) = uStr.hasPrefix("g") ? ("GB", 1073741824) : (uStr.hasPrefix("m") ? ("MB", 1048576) : ("KB", 1024))
+            var c = SearchCriterion(); c.field = .size; c.op = "bigger"; c.number = val; c.unit = mult
+            criteria.append(c); labels.append("大于 \(g[2])\(uName)"); hasTimeOrSize = true
+        }
+    }
+    consumeRegex("(小于|低于|<=|<)\\s*(\\d+(?:\\.\\d+)?)\\s*(gb|g|mb|m|kb|k)\\b") { g in
+        if let val = Double(g[2]) {
+            let uStr = g[3].lowercased()
+            let (uName, mult): (String, Double) = uStr.hasPrefix("g") ? ("GB", 1073741824) : (uStr.hasPrefix("m") ? ("MB", 1048576) : ("KB", 1024))
+            var c = SearchCriterion(); c.field = .size; c.op = "smaller"; c.number = val; c.unit = mult
+            criteria.append(c); labels.append("小于 \(g[2])\(uName)"); hasTimeOrSize = true
+        }
+    }
+    consumeRegex("(大文件|超大文件)") { _ in
+        var c = SearchCriterion(); c.field = .size; c.op = "bigger"; c.number = 100; c.unit = 1048576
+        criteria.append(c); labels.append("大于 100MB"); hasTimeOrSize = true
+    }
+
+    // 2. 时间条件（如 "今天" / "昨天" / "上周" / "最近7天" / "本月"）
+    consumeRegex("(?:最近|近|过去)\\s*(\\d+)\\s*(天|日|周|星期|个月|月)") { g in
+        if let n = Double(g[1]), n > 0 {
+            let unit = g[2]
+            let days = unit.contains("月") ? n * 30 : (unit.contains("周") || unit.contains("星期") ? n * 7 : n)
+            var c = SearchCriterion(); c.field = .modified; c.op = "within"; c.number = days
+            criteria.append(c); labels.append("近 \(Int(n))\(unit)"); hasTimeOrSize = true
+        }
+    }
+    let dateAliases: [(String, Double, String)] = [
+        ("今天|今日|\\btoday\\b", 1, "今天"),
+        ("昨天|昨日|\\byesterday\\b", 2, "近 2 天"),
+        ("本周|这周|近一周|\\bthis week\\b", 7, "近 7 天"),
+        ("上周|\\blast week\\b", 14, "近 14 天"),
+        ("本月|这个月|近一月|\\bthis month\\b|\\blast month\\b", 30, "近 30 天"),
+        ("今年|近一年|\\bthis year\\b", 365, "近 1 年")
+    ]
+    for (pat, days, title) in dateAliases where !criteria.contains(where: { $0.field == .modified }) {
+        consumeRegex(pat) { _ in
+            var c = SearchCriterion(); c.field = .modified; c.op = "within"; c.number = days
+            criteria.append(c); labels.append(title); hasTimeOrSize = true
+        }
+    }
+
+    // 3. 文件种类（如 "视频" / "照片" / "pdf" / "压缩包"）
+    let kindAliases: [(String, String, String)] = [
+        ("视频|影片|录像|\\bvideos?\\b|\\bmovies?\\b", "public.movie", "影片"),
+        ("照片|图片|图像|\\bphotos?\\b|\\bimages?\\b", "public.image", "图像"),
+        ("音频|音乐|录音|\\baudio\\b|\\bmusic\\b", "public.audio", "音乐"),
+        ("\\bpdf\\b", "com.adobe.pdf", "PDF"),
+        ("压缩包|归档|\\barchives?\\b", "public.archive", "压缩包"),
+        ("电子表格|表格|\\bexcel\\b|\\bspreadsheets?\\b", "public.spreadsheet", "电子表格"),
+        ("幻灯片|演示文稿|\\bppt\\b", "public.presentation", "演示文稿"),
+        ("文稿|文档|文本|\\bdocuments?\\b", "public.text", "文本"),
+        ("文件夹|\\bfolders?\\b", "public.folder", "文件夹")
+    ]
+    for (pat, uti, title) in kindAliases where !criteria.contains(where: { $0.field == .kind }) {
+        consumeRegex(pat) { _ in
+            var c = SearchCriterion(); c.field = .kind; c.op = "is"; c.kind = uti
+            criteria.append(c); labels.append(title)
+        }
+    }
+
+    guard !criteria.isEmpty else { return nil }
+    // 清理残留助词（如「上周的照片」去掉「的」）
+    let cleaned = rest
+        .replacingOccurrences(of: "的", with: " ")
+        .split(whereSeparator: { $0.isWhitespace })
+        .joined(separator: " ")
+    var summary = labels.joined(separator: " · ")
+    if !cleaned.isEmpty { summary += " · 含「\(cleaned)」" }
+    let high = criteria.count >= 2 || hasTimeOrSize
+    return NaturalSearchPlan(summary: summary, criteria: criteria, residualText: cleaned, highConfidence: high)
+}
+
 // MARK: - 搜索条件（仿访达：范围栏下方的条件行，可叠加多条）
 enum CritField: String, Codable, CaseIterable {
     case name, contents, kind, modified, created, size, tag
@@ -139,9 +336,9 @@ func promptText(title: String, message: String, initial: String = "") -> String?
     return a.runModal() == .alertFirstButtonReturn ? f.stringValue.trimmingCharacters(in: .whitespaces) : nil
 }
 
-// MARK: - 搜索建议（仿访达：输入时下拉「名称匹配 / 内容包含 / 最近的搜索」）
+// MARK: - 搜索建议（仿访达：输入时下拉「智能筛选 / 名称匹配 / 内容包含 / 最近的搜索」）
 struct SuggItem: Identifiable {
-    enum Kind { case nameMatch, contentsMatch, recent }
+    enum Kind { case smartFilter(NaturalSearchPlan), nameMatch, contentsMatch, recent }
     let id = UUID()
     let kind: Kind
     let title: String
@@ -157,14 +354,14 @@ struct SuggestionsView: View {
     @ObservedObject var state: SuggState
     let pick: (SuggItem) -> Void
     var body: some View {
-        let tokens = state.items.filter { $0.kind != .recent }
-        let recs = state.items.filter { $0.kind == .recent }
+        let tokens = state.items.filter { if case .recent = $0.kind { return false }; return true }
+        let recs = state.items.filter { if case .recent = $0.kind { return true }; return false }
         VStack(alignment: .leading, spacing: 0) {
             if !tokens.isEmpty { section("建议"); rows(tokens) }
             if !recs.isEmpty { section("最近的搜索"); rows(recs) }
         }
         .padding(.vertical, 5)
-        .frame(minWidth: 184, maxWidth: 280)
+        .frame(minWidth: 184, maxWidth: 320)
         .background(.regularMaterial)
         .cornerRadius(8)
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
@@ -175,9 +372,16 @@ struct SuggestionsView: View {
     func rows(_ list: [SuggItem]) -> some View {
         ForEach(list) { item in
             let i = state.items.firstIndex(where: { $0.id == item.id }) ?? -1
+            let sym: String = {
+                switch item.kind {
+                case .smartFilter: return "sparkles"
+                case .recent: return "clock"
+                default: return "magnifyingglass"
+                }
+            }()
             Button { pick(item) } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: item.kind == .recent ? "clock" : "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Image(systemName: sym).font(.system(size: 11)).foregroundStyle(i == state.sel ? .white : .secondary)
                     Text(item.title).font(.system(size: 13)).lineLimit(1)
                     Spacer(minLength: 0)
                 }
@@ -205,8 +409,15 @@ final class SearchSuggestions {
     func show(anchor tf: NSTextField, text: String, recents: [String], pick: @escaping (SuggItem) -> Void) {
         var items: [SuggItem] = []
         if !text.isEmpty {
+            let nl = parseNaturalQuery(text)
+            if let plan = nl, plan.highConfidence {
+                items.append(SuggItem(kind: .smartFilter(plan), title: "智能筛选：\(plan.summary)", query: text))
+            }
             items.append(SuggItem(kind: .nameMatch, title: "名称匹配「\(text)」", query: text))
             items.append(SuggItem(kind: .contentsMatch, title: "内容包含「\(text)」", query: text))
+            if let plan = nl, !plan.highConfidence {
+                items.append(SuggItem(kind: .smartFilter(plan), title: "智能筛选：\(plan.summary)", query: text))
+            }
         }
         items += recents.filter { $0 != text && (text.isEmpty || $0.localizedCaseInsensitiveContains(text)) }
             .prefix(5).map { SuggItem(kind: .recent, title: $0, query: $0) }

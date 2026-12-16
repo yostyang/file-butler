@@ -286,8 +286,34 @@ final class AppState: ObservableObject {
     func closeTab(pane: Int? = nil, index: Int? = nil) {
         let p = panes[pane ?? active]; let i = index ?? p.current
         guard p.tabs.count > 1 else { NSSound.beep(); return }
+        let closing = p.tabs[i]
+        let target = (closing.viewMode == .column && !closing.isGlobalSearch ? closing.columnChain.last : nil) ?? closing.path
+        let snap = TabSnapshot(path: target.path, viewMode: closing.viewMode.rawValue, sortKey: closing.sortKey.rawValue, sortAsc: closing.asc)
+        p.closedTabs.append((snap, i))
+        if p.closedTabs.count > 15 { p.closedTabs.removeFirst(p.closedTabs.count - 15) }
         p.tabs.remove(at: i); p.current = min(p.current >= i && p.current > 0 ? p.current - 1 : p.current, p.tabs.count - 1)
         touch(); focusActiveTable()
+    }
+    @discardableResult func reopenClosedTab(pane: Int? = nil) -> Bool {
+        let idx = pane ?? active
+        let p = panes[idx]
+        while let entry = p.closedTabs.popLast() {
+            if fm.fileExists(atPath: entry.snapshot.path) {
+                let mode = ViewMode(rawValue: entry.snapshot.viewMode) ?? .list
+                let t = TabModel(path: URL(fileURLWithPath: entry.snapshot.path), app: self, mode: mode)
+                if let sk = entry.snapshot.sortKey.flatMap(SortKey.init(rawValue:)), let sa = entry.snapshot.sortAsc {
+                    t.setSort(sk, asc: sa)
+                }
+                let insertAt = max(0, min(entry.index, p.tabs.count))
+                p.tabs.insert(t, at: insertAt)
+                p.current = insertAt
+                active = idx
+                touch(); focusActiveTable()
+                return true
+            }
+        }
+        NSSound.beep()
+        return false
     }
     func selectTab(pane: Int, index: Int) { panes[pane].current = index; active = pane; touch(); focusActiveTable() }
     func switchPane() { guard dual else { NSSound.beep(); return }; active = 1 - active; focusActiveTable() }
@@ -1021,6 +1047,18 @@ final class AppState: ObservableObject {
             tab.reload()
             beginRename(u)
         } catch { showError("无法新建文件夹", error.localizedDescription, fda: isPermissionError(error)) }
+    }
+    func newFile(_ template: FileOps.FileTemplate, in target: URL? = nil) {
+        let tab = activeTab
+        let dir = target ?? (tab.viewMode == .column && !tab.isGlobalSearch ? tab.columnChain.last : nil) ?? tab.path
+        do {
+            let u = try FileOps.newFile(in: dir, template: template).realFileURL
+            recordUndo(.created([u]))
+            if tab.searchActive { tab.clearSearch() }
+            tab.selection = [u]; tab.anchor = u
+            tab.reload()
+            beginRename(u)
+        } catch { showError("无法新建文件", error.localizedDescription, fda: isPermissionError(error)) }
     }
     func newFolderWithItems(_ urls: [URL]) {
         guard !urls.isEmpty else { NSSound.beep(); return }

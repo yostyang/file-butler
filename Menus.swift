@@ -70,6 +70,10 @@ func contextSpec(app: AppState, tab: TabModel, pane: Int, urls: [URL], bgDir: UR
         m.append(.item("查看显示选项", nil, false, true) { app.showViewOptions = true })
         m.append(.sep)
         var fbSub: [MEntry] = [
+            .sub("新建文件", FileOps.FileTemplate.allCases.map { tpl in
+                .item(tpl.rawValue, nil, false, !tab.isGlobalSearch && !inTrash) { app.active = pane; app.newFile(tpl, in: dir) }
+            }),
+            .sep,
             .item("在访达中显示", nil, false, true) { NSWorkspace.shared.activateFileViewerSelecting([dir]) },
             .item("在终端中打开", nil, false, true) { app.openInTerminal(dir) },
         ]

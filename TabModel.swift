@@ -134,7 +134,7 @@ final class TabModel: ObservableObject, Identifiable {
     }
     func recompute() {
         if isGlobalSearch { display = sortItems(searchResults.filter(clientMatch), key: sortKey, asc: asc) }
-        else if searchActive { display = items.filter { (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) && clientMatch($0) } }
+        else if searchActive { display = items.filter { (searchText.isEmpty || PinyinMatcher.matches(searchText, in: $0.name)) && clientMatch($0) } }
         else { display = items }
         version += 1
     }
@@ -389,5 +389,6 @@ final class TabChrome: ObservableObject {
 final class PaneModel: ObservableObject {
     @Published var tabs: [TabModel] = []
     @Published var current = 0
+    var closedTabs: [(snapshot: TabSnapshot, index: Int)] = []
     var tab: TabModel { tabs[max(0, min(current, tabs.count - 1))] }
 }

@@ -280,6 +280,11 @@ struct SearchBox: View {
               let tf = searchField(in: w), (w.firstResponder as? NSTextView)?.delegate === tf else { SearchSuggestions.shared.hide(); return }
         SearchSuggestions.shared.show(anchor: tf, text: text, recents: app.recentSearches) { item in
             switch item.kind {
+            case .smartFilter(let plan):
+                tab.matchMode = .name
+                tab.criteria = plan.criteria
+                text = plan.residualText
+                tab.setSearch(plan.residualText)
             case .nameMatch: tab.matchMode = .name
             case .contentsMatch: tab.matchMode = .contents
             case .recent: text = item.query
@@ -994,7 +999,15 @@ struct PathSegmentsView: View {
         let segs = pathBarLayout(pathURLs(target), width: width)
         HStack(spacing: 0) {
             ForEach(Array(segs.enumerated()), id: \.offset) { i, s in
-                if i > 0 { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary).frame(width: pbChevron) }
+                if i > 0 {
+                    let parentDir = segs[i - 1].url
+                    Button { popSiblings(parent: parentDir, current: s.url) } label: {
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+                            .frame(width: pbChevron, height: 18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("点按切换同级文件夹")
+                }
                 if !s.hidden.isEmpty {
                     Menu {
                         ForEach(s.hidden, id: \.self) { u in Button(pathLabel(u)) { segmentClicked(u, isLast: false) } }
@@ -1027,6 +1040,31 @@ struct PathSegmentsView: View {
         }
         if isLast && !makeItem(u).isFolderLike { return }
         tab.navigate(u)
+    }
+    /// 路径栏箭头点按时才临时读取父目录的一级子文件夹，零常驻开销；选定同级文件夹立即跳转
+    func popSiblings(parent: URL, current: URL) {
+        let fm = FileManager.default
+        var opts: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+        if !app.showHidden { opts.insert(.skipsHiddenFiles) }
+        guard let list = try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey], options: opts) else { return }
+        let dirs = list.filter { u in
+            let v = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            return v?.isDirectory == true && v?.isPackage != true
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        guard !dirs.isEmpty else { return }
+        let menu = NSMenu()
+        let curPath = current.standardizedFileURL.path
+        for d in dirs.prefix(80) {
+            let item = BlockMenuItem(cachedDisplayName(d.path)) {
+                app.active = index
+                tab.navigate(d)
+            }
+            let ic = safeFolderIcon(d); ic.size = NSSize(width: 14, height: 14)
+            item.image = ic
+            item.state = d.standardizedFileURL.path == curPath ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 }
 

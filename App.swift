@@ -37,6 +37,7 @@ struct FileButlerApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("新建标签页") { app.newTab() }.keyboardShortcut("t")
+                Button("重新打开关闭的标签页") { _ = app.reopenClosedTab() }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Button("新建文件夹") { app.newFolder() }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("用所选项目新建文件夹") { app.newFolderWithItems(app.activeTab.selectedURLs) }.keyboardShortcut("n", modifiers: [.command, .control])
                 Divider()

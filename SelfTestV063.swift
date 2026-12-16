@@ -557,6 +557,53 @@ extension SelfTest {
               trashBgMenu.contains(where: { $0.contains("清倒废纸篓…") }),
               "item=\(trashItemMenu.prefix(8)) bg=\(trashBgMenu.prefix(4))")
 
+        // ===== v0.9.1 自测：中文拼音搜索、自然语言条件解析、恢复关闭标签页、新建文件模板 =====
+        check("中文拼音搜索：支持全拼、首字母与前缀匹配（命令面板与键入定位）",
+              PinyinMatcher.matches("yusuan", in: "旅行预算.xlsx") &&
+              PinyinMatcher.matches("lxys", in: "旅行预算.xlsx") &&
+              PinyinMatcher.matches("ys", in: "旅行预算.xlsx") &&
+              PinyinMatcher.matchesPrefix("lx", in: "旅行预算.xlsx") &&
+              (PaletteEngine.score("jj", "剪辑素材") ?? 0) >= 500 &&
+              !PinyinMatcher.matches("xyz", in: "旅行预算.xlsx"))
+
+        let nl1 = parseNaturalQuery("上周的视频")
+        let nl2 = parseNaturalQuery("今天 跑步 > 100MB 照片")
+        let nl3 = parseNaturalQuery("普通文件名")
+        check("本地自然语言搜索解析：将时间/类型/大小短语转为结构化筛选条件并保留剩余关键词",
+              nl1?.highConfidence == true &&
+              nl1?.criteria.contains(where: { $0.field == .modified && $0.number == 14 }) == true &&
+              nl1?.criteria.contains(where: { $0.field == .kind && $0.kind == "public.movie" }) == true &&
+              nl2?.criteria.count == 3 && nl2?.residualText == "跑步" &&
+              nl3 == nil,
+              "nl1=\(nl1?.summary ?? "nil") nl2=\(nl2?.summary ?? "nil")")
+
+        // 恢复最近关闭的标签页（⇧⌘T）
+        let tabDir = V9.appendingPathComponent("ClosedTabDir")
+        try? fm.createDirectory(at: tabDir, withIntermediateDirectories: true)
+        app.panes[0].closedTabs.removeAll()
+        let beforeTabCount = app.panes[0].tabs.count
+        app.openInNewTab(tabDir, pane: 0)
+        app.panes[0].tab.viewMode = .icon
+        app.closeTab(pane: 0)
+        let closedRecorded = app.panes[0].tabs.count == beforeTabCount && app.panes[0].closedTabs.count == 1
+        let reopened = app.reopenClosedTab(pane: 0)
+        let restoredOK = reopened && app.panes[0].tabs.count == beforeTabCount + 1 &&
+            samePath(app.panes[0].tab.path, tabDir) && app.panes[0].tab.viewMode == .icon
+        check("恢复关闭标签页：⌘W 记录路径与视图模式，⇧⌘T 原位恢复", closedRecorded && restoredOK)
+        app.closeTab(pane: 0)
+        app.panes[0].closedTabs.removeAll()
+
+        // 右键新建文件模板
+        let nf1 = try? FileOps.newFile(in: tabDir, template: .markdown)
+        let nf2 = try? FileOps.newFile(in: tabDir, template: .json)
+        let nf3 = try? FileOps.newFile(in: tabDir, template: .markdown)
+        check("新建文件模板：生成 Markdown/JSON 模板文件并自动避让重名",
+              nf1?.lastPathComponent == "未命名.md" &&
+              nf2?.lastPathComponent == "未命名.json" &&
+              nf3 != nil && nf3?.lastPathComponent != nf1?.lastPathComponent &&
+              ((try? String(contentsOf: nf2!, encoding: .utf8))?.contains("{") == true),
+              "files=\([nf1, nf2, nf3].compactMap { $0?.lastPathComponent })")
+
         try? fm.removeItem(at: V9)
     }
 }
