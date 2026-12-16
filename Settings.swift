@@ -24,6 +24,7 @@ enum Settings {
         static let listColumns = "listColumns"
         static let shelfItems = "shelfItems"
         static let calcFolderSizes = "calcFolderSizes"
+        static let showGitStatus = "showGitStatus"
         static let columnBrowserWidth = "columnBrowserWidth"
         static func paneTabs(_ i: Int) -> String { "pane\(i)Tabs" }
         static func paneModes(_ i: Int) -> String { "pane\(i)Modes" }
@@ -138,6 +139,11 @@ enum Settings {
     static var calcFolderSizes: Bool {
         get { ud.bool(forKey: Key.calcFolderSizes) }
         set { ud.set(newValue, forKey: Key.calcFolderSizes) }
+    }
+    /// 轻量 Git 仓库分支与文件状态感知（默认开启；仅在检测到 .git 时异步低优先级防抖触发，非仓库目录零开销）
+    static var showGitStatus: Bool {
+        get { ud.object(forKey: Key.showGitStatus) as? Bool ?? true }
+        set { ud.set(newValue, forKey: Key.showGitStatus) }
     }
     /// 分栏视图用户自定义列宽（默认 230pt）
     static var columnBrowserWidth: CGFloat {

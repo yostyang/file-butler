@@ -2,7 +2,7 @@
 # 编译通用版（Apple 芯片 + Intel）并打包 DMG
 set -e
 cd "$(dirname "$0")"
-APP_SRC="App.swift Settings.swift FileOps.swift TabModel.swift Progress.swift Transfer.swift IconCollection.swift Model.swift Controller.swift FileTable.swift Browse.swift Views.swift SizeAnalysis.swift DirSync.swift Bench.swift Menus.swift Media.swift RichPreview.swift ImageTools.swift BatchRename.swift Shelf.swift Palette.swift FolderPeek.swift Search.swift FastSearch.swift"
+APP_SRC="App.swift Settings.swift FileOps.swift TabModel.swift GitStatus.swift Progress.swift Transfer.swift IconCollection.swift Model.swift Controller.swift FileTable.swift Browse.swift Views.swift SizeAnalysis.swift DirSync.swift Bench.swift Menus.swift Media.swift RichPreview.swift ImageTools.swift BatchRename.swift Shelf.swift Palette.swift FolderPeek.swift Search.swift FastSearch.swift"
 TEST_SRC="SelfTest.swift SelfTestV06.swift SelfTestV063.swift UITest.swift UITestBasics.swift UITestV06.swift UITestV061.swift"
 # 正式构建不包含测试代码；仅在 FB_TESTING=1（由 test.sh 设置）时编入自测与界面测试
 if [ -n "${FB_TESTING:-}" ]; then
@@ -17,10 +17,14 @@ swiftc -O -parse-as-library -swift-version 5 $FLAGS -target x86_64-apple-macos13
 lipo -create fb_arm fb_x86 -output FileButler; rm -f fb_arm fb_x86
 A="build/文件管家.app"; rm -rf build; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 cp FileButler "$A/Contents/MacOS/"; rm -f FileButler; cp AppIcon.icns "$A/Contents/Resources/"; cp Info.plist "$A/Contents/"; mkdir -p "$A/Contents/Resources/zh-Hans.lproj"
-# 用本机固定的自签名证书签名：签名要求（identifier + 证书）每次构建都一样，
-# macOS 的隐私授权（完全磁盘访问等）在更新后依然有效。没有证书时退回临时签名。
+# 签名策略（按优先级）：
+# 1) 若配置了 FB_DEVELOPER_ID（Apple Developer ID Application 证书），启用 hardened runtime 与时间戳以便公证；
+# 2) 否则使用本机固定自签名证书（签名要求每次一致，更新后保留完全磁盘访问等隐私授权）；
+# 3) 均不存在时退回临时签名（ad-hoc）。
 KC="$HOME/.filebutler-signing/signing.keychain-db"
-if [ -f "$KC" ] && [ -f "$HOME/.filebutler-signing/pass" ]; then
+if [ -n "${FB_DEVELOPER_ID:-}" ]; then
+  codesign --force --deep --options runtime --timestamp -s "$FB_DEVELOPER_ID" -i com.yost.filebutler "$A"
+elif [ -f "$KC" ] && [ -f "$HOME/.filebutler-signing/pass" ]; then
   security unlock-keychain -p "$(cat "$HOME/.filebutler-signing/pass")" "$KC"
   codesign --force --deep --keychain "$KC" -s "FileButler Local Signing" -i com.yost.filebutler "$A"
 else

@@ -120,6 +120,12 @@ final class AppState: ObservableObject {
             NotificationCenter.default.post(name: .fbFolderSizeSettingChanged, object: nil)
         }
     }
+    @Published var showGitStatus: Bool = Settings.showGitStatus {
+        didSet {
+            Settings.showGitStatus = showGitStatus
+            NotificationCenter.default.post(name: .fbGitStatusSettingChanged, object: nil)
+        }
+    }
     @Published var columnWidth: CGFloat = Settings.columnBrowserWidth {
         didSet { Settings.columnBrowserWidth = columnWidth }
     }

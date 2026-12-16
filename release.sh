@@ -17,22 +17,39 @@ B=$(( $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist) + 1 ))
 FB_REQUIRE_SIGNING=1 ./test.sh || { echo "❌ 测试没通过，停止发布"; git checkout Info.plist; exit 1; }
 echo "== 编译正式版（不含测试代码）并打包 DMG =="
 ./build.sh > build-test/release-build.log 2>&1 || { tail -30 build-test/release-build.log; echo "❌ 正式版编译失败"; git checkout Info.plist; exit 1; }
-CERT_HASH="${FB_SIGNING_CERT_HASH:-f84b9654f42df2c8bfdd75f7eaf123a7525d060c}"
-grep -q "certificate leaf = H\"$CERT_HASH\"" build-test/release-build.log || { echo "❌ 正式版签名身份不对"; git checkout Info.plist; exit 1; }
+if [ -n "${FB_DEVELOPER_ID:-}" ]; then
+  codesign --verify --deep --strict "build/文件管家.app" || { echo "❌ Developer ID 签名校验失败"; git checkout Info.plist; exit 1; }
+  if [ -n "${FB_NOTARY_PROFILE:-}" ]; then
+    echo "== 提交 Apple 公证（xcrun notarytool）并装订票据 =="
+    xcrun notarytool submit "build/文件管家.dmg" --keychain-profile "$FB_NOTARY_PROFILE" --wait || { echo "❌ Apple 公证失败"; git checkout Info.plist; exit 1; }
+    xcrun stapler staple "build/文件管家.dmg" || { echo "❌ DMG 装订公证票据失败"; git checkout Info.plist; exit 1; }
+    xcrun stapler validate "build/文件管家.dmg"
+  fi
+else
+  CERT_HASH="${FB_SIGNING_CERT_HASH:-f84b9654f42df2c8bfdd75f7eaf123a7525d060c}"
+  grep -q "certificate leaf = H\"$CERT_HASH\"" build-test/release-build.log || { echo "❌ 正式版签名身份不对"; git checkout Info.plist; exit 1; }
+fi
 pkill -TERM -x FileButler 2>/dev/null || true
 for i in $(seq 1 20); do pgrep -x FileButler >/dev/null || break; sleep 0.5; done
 pgrep -x FileButler >/dev/null && { echo "文件管家没有正常退出，停止发布"; git checkout Info.plist; exit 1; }
 rm -rf "/Applications/文件管家.app" && cp -R "build/文件管家.app" /Applications/ && open "/Applications/文件管家.app"
 rm -f ~/Desktop/文件管家-*.dmg; cp "build/文件管家.dmg" ~/Desktop/"文件管家-$V.dmg"; cp "build/文件管家.dmg" "/tmp/File-Butler-$V.dmg"
+H1=$(shasum -a 256 "/tmp/File-Butler-$V.dmg" | cut -d' ' -f1)
+printf "%s  File-Butler-%s.dmg\n" "$H1" "$V" > "/tmp/SHA256SUMS"
 sleep 5; pgrep -x FileButler >/dev/null || { echo "安装后没有启动"; exit 1; }
 git add Info.plist && git commit -qm "v$V" && git push -q
 SUMMARY=$(cat build-test/summary.txt)
-"$GH" release create "v$V" "/tmp/File-Butler-$V.dmg" --repo yostyang/file-butler --title "文件管家 $V" --notes "$NOTES
+"$GH" release create "v$V" "/tmp/File-Butler-$V.dmg" "/tmp/SHA256SUMS" --repo yostyang/file-butler --title "文件管家 $V" --notes "$NOTES
+
+---
+SHA-256 校验（\`SHA256SUMS\`）：
+\`\`\`
+$H1  File-Butler-$V.dmg
+\`\`\`
 
 ---
 自动化测试（发布前通过）：
 $SUMMARY"
-H1=$(shasum -a 256 "/tmp/File-Butler-$V.dmg" | cut -d' ' -f1)
 H2=$(curl -sL "https://github.com/yostyang/file-butler/releases/download/v$V/File-Butler-$V.dmg" | shasum -a 256 | cut -d' ' -f1)
-rm -f "/tmp/File-Butler-$V.dmg"
-[ "$H1" = "$H2" ] && echo "✅ 发布完成，下载校验一致 $H1" || { echo "下载校验不一致"; exit 1; }
+rm -f "/tmp/File-Butler-$V.dmg" "/tmp/SHA256SUMS"
+[ "$H1" = "$H2" ] && echo "✅ 发布完成，下载校验一致 $H1（已附带 SHA256SUMS）" || { echo "下载校验不一致"; exit 1; }

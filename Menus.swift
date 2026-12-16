@@ -458,6 +458,7 @@ struct ViewOptionsSheet: View {
             Toggle("显示预览栏", isOn: $app.showPreview)
             Toggle("显示隐藏文件", isOn: $app.showHidden)
             Toggle("列表中计算文件夹大小", isOn: $app.calcFolderSizes)
+            Toggle("显示 Git 分支与文件状态", isOn: $app.showGitStatus)
             HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
         }.padding(20).frame(width: 360)
     }

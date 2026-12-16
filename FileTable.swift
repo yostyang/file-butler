@@ -72,6 +72,7 @@ final class DrawCell: NSTableCellView {
     var sizeTargetURL: URL?
     var sizeToken: CancelToken?
     var sizeFraction: CGFloat = 0 { didSet { if abs(sizeFraction - oldValue) > 0.005 { needsDisplay = true } } }
+    var gitBadge: GitFileState? { didSet { if gitBadge != oldValue { needsDisplay = true } } }
     func cancelThumb() {
         if let r = thumbReq { QLThumbnailGenerator.shared.cancel(r); thumbReq = nil }
         thumbURL = nil
@@ -85,6 +86,7 @@ final class DrawCell: NSTableCellView {
         cancelSizeReq()
         isThumb = false
         sizeFraction = 0
+        gitBadge = nil
     }
     deinit { cancelThumb(); cancelSizeReq() }
     var tags = NSAttributedString() { didSet { if tags != oldValue { tagCell.attributedStringValue = tags; needsDisplay = true } } }
@@ -129,6 +131,25 @@ final class DrawCell: NSTableCellView {
             NSBezierPath(roundedRect: barRect, xRadius: 3, yRadius: 3).fill()
         }
         var r = textRect()
+        if let badge = gitBadge, r.width > 36 {
+            let bw: CGFloat = 16, bh: CGFloat = 14
+            let bx = bounds.maxX - bw - 3
+            let by = floor((bounds.height - bh) / 2)
+            let pill = NSRect(x: bx, y: by, width: bw, height: bh)
+            let emphasized = backgroundStyle == .emphasized
+            let bg = emphasized ? NSColor.white.withAlphaComponent(0.22) : badge.color.withAlphaComponent(0.14)
+            bg.setFill()
+            NSBezierPath(roundedRect: pill, xRadius: 3.5, yRadius: 3.5).fill()
+            let fg = emphasized ? NSColor.white : badge.color
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold),
+                .foregroundColor: fg
+            ]
+            let str = badge.symbol as NSString
+            let sz = str.size(withAttributes: attrs)
+            str.draw(at: NSPoint(x: bx + floor((bw - sz.width) / 2), y: by + floor((bh - sz.height) / 2)), withAttributes: attrs)
+            r.size.width = max(0, r.width - bw - 6)
+        }
         if tags.length > 0 {
             let tw = ceil(tagCell.cellSize.width)
             let nw = min(ceil(tcell.cellSize.width), max(0, r.width - tw - 4))
@@ -208,6 +229,7 @@ struct FileTable: NSViewRepresentable {
         weak var table: FBTableView?
         private var colObserver: NSObjectProtocol?
         private var sizeSettingObserver: NSObjectProtocol?
+        private var gitObserver: NSObjectProtocol?
         var maxKnownBytes: Int64 = 1
         var ctrl: PaneController { app.controllers[pane] }
 
@@ -219,10 +241,22 @@ struct FileTable: NSViewRepresentable {
                 self?.recomputeMaxBytes()
                 self?.table?.reloadData()
             }
+            gitObserver = NotificationCenter.default.addObserver(forName: .fbGitStatusUpdated, object: nil, queue: .main) { [weak self] n in
+                guard let self = self, let sender = n.object as? TabModel, sender === self.tab, let tv = self.table else { return }
+                let col = tv.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+                guard col >= 0, self.rows.count > 0 else { return }
+                let vis = tv.rows(in: tv.visibleRect)
+                guard vis.length > 0 else { return }
+                let end = min(vis.location + vis.length, self.rows.count)
+                if end > vis.location {
+                    tv.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<end), columnIndexes: IndexSet(integer: col))
+                }
+            }
         }
         deinit {
             if let o = colObserver { NotificationCenter.default.removeObserver(o) }
             if let o = sizeSettingObserver { NotificationCenter.default.removeObserver(o) }
+            if let o = gitObserver { NotificationCenter.default.removeObserver(o) }
             NotificationCenter.default.removeObserver(self)
         }
 
@@ -281,10 +315,16 @@ struct FileTable: NSViewRepresentable {
             let fs = NSMenuItem(title: "计算文件夹大小", action: #selector(toggleCalcFolderSizes), keyEquivalent: "")
             fs.target = self; fs.state = app.calcFolderSizes ? .on : .off
             menu.addItem(fs)
+            let gs = NSMenuItem(title: "显示 Git 文件状态", action: #selector(toggleShowGitStatus), keyEquivalent: "")
+            gs.target = self; gs.state = app.showGitStatus ? .on : .off
+            menu.addItem(gs)
             let r = NSMenuItem(title: "恢复默认列宽", action: #selector(resetCols), keyEquivalent: ""); r.target = self; menu.addItem(r)
         }
         @objc func toggleCalcFolderSizes() {
             app.calcFolderSizes.toggle()
+        }
+        @objc func toggleShowGitStatus() {
+            app.showGitStatus.toggle()
         }
         @objc func toggleCol(_ s: NSMenuItem) {
             guard let id = s.representedObject as? String else { return }
@@ -478,6 +518,7 @@ struct FileTable: NSViewRepresentable {
             case "name":
                 c.text = it.name
                 c.tags = it.tags.isEmpty ? NSAttributedString() : tagDots(it.tags)
+                c.gitBadge = (!tab.isGlobalSearch && app.showGitStatus) ? tab.chrome.gitInfo?.state(for: it.url, isDir: it.isFolderLike) : nil
                 if c.thumbURL != it.url {
                     c.cancelThumb()
                     c.isThumb = false

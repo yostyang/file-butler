@@ -605,5 +605,110 @@ extension SelfTest {
               "files=\([nf1, nf2, nf3].compactMap { $0?.lastPathComponent })")
 
         try? fm.removeItem(at: V9)
+
+        // ===== v1.0.0 自测：轻量 Git 仓库探测、.git/HEAD 读取、porcelain 解析、超时降级与开关 =====
+        let V10 = root.appendingPathComponent("v10_git")
+        try? fm.removeItem(at: V10)
+        try? fm.createDirectory(at: V10, withIntermediateDirectories: true)
+
+        // 1) 非 Git 目录返回 nil（零子进程开销）
+        let nonGit = V10.appendingPathComponent("plain_dir")
+        try? fm.createDirectory(at: nonGit, withIntermediateDirectories: true)
+        check("Git 状态：非仓库目录探测返回 nil", GitStatusEngine.findRepoRoot(for: nonGit) == nil)
+
+        // 2) 解析 porcelain v1 输出（含分支、ahead/behind、各类状态、中文 C 转义路径、祖先目录标记）
+        let fakeRoot = V10.appendingPathComponent("fake_repo")
+        let samplePorcelain = """
+        ## main...origin/main [ahead 2, behind 1]
+        A  src/new.swift
+         M src/ui/Views.swift
+        R  old.txt -> docs/renamed.txt
+        ?? "notes/\\344\\270\\255\\346\\226\\207.md"
+        UU conflict.swift
+        """
+        let parsed = GitStatusEngine.parsePorcelain(samplePorcelain, repoRoot: fakeRoot)
+        check("Git 状态：porcelain v1 完整解析分支/超前落后/文件状态/中文转义与脏目录传播",
+              parsed.branch == "main" && parsed.ahead == 2 && parsed.behind == 1 &&
+              parsed.stagedCount == 2 && parsed.modifiedCount == 1 && parsed.untrackedCount == 1 && parsed.conflictCount == 1 &&
+              parsed.fileStates["src/new.swift"] == .added &&
+              parsed.fileStates["src/ui/Views.swift"] == .modified &&
+              parsed.fileStates["docs/renamed.txt"] == .renamed &&
+              parsed.fileStates["notes/中文.md"] == .untracked &&
+              parsed.fileStates["conflict.swift"] == .conflict &&
+              parsed.dirtyDirs.contains("src") && parsed.dirtyDirs.contains("src/ui") && parsed.dirtyDirs.contains("notes"),
+              "branch=\(parsed.branch) +\(parsed.ahead)/-\(parsed.behind) states=\(parsed.fileStates.count)")
+
+        // 3) 真实临时 Git 仓库 + worktree 形式 .git 文件 + .git/HEAD 降级读取
+        let repo = V10.appendingPathComponent("real_repo")
+        let subDir = repo.appendingPathComponent("pkg/sub")
+        try? fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        func runGit(_ args: [String], in dir: URL) -> Bool {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: GitStatusEngine.gitBinary)
+            p.currentDirectoryURL = dir
+            p.arguments = args
+            p.standardOutput = Pipe(); p.standardError = Pipe()
+            do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+        }
+        if FileManager.default.isExecutableFile(atPath: GitStatusEngine.gitBinary),
+           runGit(["init", "-b", "main"], in: repo) {
+            _ = runGit(["config", "user.email", "test@local"], in: repo)
+            _ = runGit(["config", "user.name", "Test"], in: repo)
+            let tracked = subDir.appendingPathComponent("hello.swift")
+            try? "let v = 1\n".write(to: tracked, atomically: true, encoding: .utf8)
+            _ = runGit(["add", "."], in: repo)
+            _ = runGit(["commit", "-m", "init"], in: repo)
+            // 修改已跟踪文件并新增未跟踪文件
+            try? "let v = 2\n".write(to: tracked, atomically: true, encoding: .utf8)
+            let untracked = subDir.appendingPathComponent("draft.md")
+            try? "# draft".write(to: untracked, atomically: true, encoding: .utf8)
+
+            let found = GitStatusEngine.findRepoRoot(for: subDir)
+            let head = found.flatMap { GitStatusEngine.readHeadBranch(gitDir: $0.gitDir) }
+            let live = GitStatusEngine.fetchStatus(for: subDir, timeout: 2.0)
+            let pkgDir = repo.appendingPathComponent("pkg")
+            check("Git 状态：深层子目录向上探测 .git、读取 .git/HEAD 与实时 status 徽章",
+                  found != nil && samePath(found!.root, repo) &&
+                  head?.branch == "main" && head?.detached == false &&
+                  live?.branch == "main" && live?.degraded == false &&
+                  live?.state(for: tracked, isDir: false) == .modified &&
+                  live?.state(for: untracked, isDir: false) == .untracked &&
+                  live?.state(for: pkgDir, isDir: true) == .dirtyDir,
+                  "branch=\(live?.branch ?? "nil") states=\(live?.fileStates ?? [:])")
+
+            // 模拟 worktree .git 文件指向真实 gitdir
+            let wt = V10.appendingPathComponent("worktree_mock")
+            try? fm.createDirectory(at: wt, withIntermediateDirectories: true)
+            try? "gitdir: \(repo.appendingPathComponent(".git").path)\n".write(to: wt.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+            let wtFound = GitStatusEngine.findRepoRoot(for: wt)
+            let wtHead = wtFound.flatMap { GitStatusEngine.readHeadBranch(gitDir: $0.gitDir) }
+            check("Git 状态：支持 worktree / submodule 形式的 .git 文件探测与分支读取",
+                  wtFound != nil && wtHead?.branch == "main",
+                  "wtBranch=\(wtHead?.branch ?? "nil")")
+
+            // 降级快照（大仓库超时保护）：degraded == true 且保留分支名，不输出文件徽章
+            if let f = found, let deg = GitStatusEngine.degradedInfo(repoRoot: f.root, gitDir: f.gitDir) {
+                check("Git 状态：超时降级模式仅保留分支名且屏蔽文件状态徽章",
+                      deg.degraded && deg.branch == "main" && deg.state(for: tracked, isDir: false) == nil)
+            } else {
+                check("Git 状态：超时降级模式仅保留分支名且屏蔽文件状态徽章", false, "degradedInfo 返回 nil")
+            }
+
+            // 开关控制：关闭 showGitStatus 后清除 TabChrome.gitInfo
+            let prevGitSetting = app.showGitStatus
+            app.showGitStatus = true
+            let gitTab = TabModel(path: repo, app: app, mode: .list)
+            gitTab.refreshGitStatus(immediate: true)
+            _ = waitUntil(2.0, { gitTab.chrome.gitInfo?.branch == "main" })
+            let gotBeforeOff = gitTab.chrome.gitInfo?.branch == "main"
+            app.showGitStatus = false
+            _ = waitUntil(1.0, { gitTab.chrome.gitInfo == nil })
+            check("Git 状态：关闭开关后立即清空当前标签页 Git 状态", gotBeforeOff && gitTab.chrome.gitInfo == nil)
+            app.showGitStatus = prevGitSetting
+        } else {
+            check("Git 状态：临时仓库初始化", false, "git init 失败")
+        }
+
+        try? fm.removeItem(at: V10)
     }
 }

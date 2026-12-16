@@ -1,5 +1,19 @@
 # 更新日志（Changelog）
 
+## v1.0.0
+- **轻量 Git 仓库分支与文件状态感知（可开关）**：
+  - 仅在向上探测到 `.git`（兼容普通仓库与 worktree / submodule 的 `.git` 文件）时异步触发，非 Git 目录零子进程、零额外 IO
+  - 默认 `1.5s` 尾随防抖 + 后台 `.utility` 低优先级执行 `/usr/bin/git --no-optional-locks status --porcelain=v1 -b`，超过 `500ms` 自动中止并无缝降级为直接读取 `.git/HEAD`（`< 0.1ms`）显示分支名，大型仓库编译期间零 CPU 抖动
+  - 列表视图名称列右侧直接绘制轻量状态徽章（`M` / `A` / `D` / `R` / `?` / `!` / 目录 `•`），状态栏显示分支、超前/落后计数与变更摘要胶囊，点击可拷贝分支名、立即刷新、在终端打开仓库或关闭显示
+  - 支持在「显示」菜单、列表表头右键、「显示选项」及 `⌘K` 命令面板中一键开关
+- **分发信任链升级**：
+  - `release.sh` 每次发布自动生成并随 GitHub Release 上传独立 `SHA256SUMS` 校验文件，同时在 Release Notes 中附带 SHA-256 摘要
+  - `build.sh` 与 `release.sh` 新增可选 Apple Developer ID 硬运行时签名与 `xcrun notarytool` 自动公证/装订流程（通过 `FB_DEVELOPER_ID` / `FB_NOTARY_PROFILE` 启用，未配置时平滑回退本地固定自签名）
+  - 新增 Homebrew Cask 公式模板（`packaging/homebrew/file-butler.rb`），支持后续对接 `yostyang/homebrew-tap`
+- **v1.0 官网与安全架构文档封板**：
+  - `README.md` 补充「纯离线零遥测安全架构」说明、SHA-256 校验步骤与 Homebrew Cask 安装指引
+  - `docs/index.html` 全面更新至 v1.0.0 能力矩阵与双语安全说明
+
 ## v0.9.1
 - **中文拼音全拼 / 首字母搜索**：基于系统 `CFStringTransform` + `NSCache`（上限 4000），在 `⌘K` 命令面板、当前目录过滤与键入定位中直接用拼音全拼或首字母查找中文文件与文件夹
 - **路径栏 `>` 箭头下拉切换同级文件夹**：点击路径栏分隔箭头时按需读取父目录一级子文件夹弹出菜单，零常驻 IO 且保持路径栏原生外观

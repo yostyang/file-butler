@@ -1071,11 +1071,12 @@ struct PathSegmentsView: View {
 // MARK: Status bar
 struct StatusBar: View {
     @EnvironmentObject var app: AppState
-    var body: some View { StatusContent(tab: app.activeTab, status: app.status, dual: app.dual, active: app.active) }
+    var body: some View { StatusContent(tab: app.activeTab, chrome: app.activeTab.chrome, status: app.status, dual: app.dual, active: app.active) }
 }
 struct StatusContent: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var tab: TabModel
+    @ObservedObject var chrome: TabChrome
     @ObservedObject var status: OpStatus
     let dual: Bool, active: Int
     @State private var showFootprints = false
@@ -1111,6 +1112,9 @@ struct StatusContent: View {
                 Slider(value: $app.iconSize, in: 32...256).frame(width: 110).controlSize(.mini)
                 Image(systemName: "photo").font(.system(size: 13))
             }
+            if app.showGitStatus, let git = chrome.gitInfo, !tab.isGlobalSearch {
+                GitStatusPill(tab: tab, info: git)
+            }
             if let f = tab.freeBytes { Text("可用空间 \(fmtBytes(f))") }
             if !app.undoStack.isEmpty || !app.redoStack.isEmpty {
                 Button { showFootprints.toggle() } label: {
@@ -1130,6 +1134,85 @@ struct StatusContent: View {
             ShelfStatusButton(shelf: app.shelf)
         }
         .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 24)
+    }
+}
+
+/// 状态栏轻量 Git 分支胶囊：仅在检测到 .git 仓库时显示，点击查看仓库变更摘要与快捷操作
+struct GitStatusPill: View {
+    @EnvironmentObject var app: AppState
+    let tab: TabModel
+    let info: GitRepoInfo
+    @State private var showPopover = false
+    var body: some View {
+        Button { showPopover.toggle() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(info.conflictCount > 0 ? Color.red : (info.totalChanges > 0 ? Color.orange : accentA))
+                Text(info.branch)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 140, alignment: .leading)
+                if info.ahead > 0 {
+                    Text("↑\(info.ahead)").font(.system(size: 9.5)).foregroundStyle(.secondary).monospacedDigit()
+                }
+                if info.behind > 0 {
+                    Text("↓\(info.behind)").font(.system(size: 9.5)).foregroundStyle(.secondary).monospacedDigit()
+                }
+                if !info.degraded && info.totalChanges > 0 {
+                    Text("· \(info.totalChanges)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(info.conflictCount > 0 ? Color.red : Color.orange)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 7).padding(.vertical, 1.5)
+            .background(Capsule().fill(Color.primary.opacity(0.06)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .help("Git 仓库：\(info.repoRoot.lastPathComponent)（\(info.branch)）· \(info.summaryText)")
+        .popover(isPresented: $showPopover, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up").foregroundStyle(accentA)
+                    Text(info.branch).font(.system(size: 13, weight: .semibold)).textSelection(.enabled)
+                    if info.detached {
+                        Text("分离 HEAD").font(.caption2).foregroundStyle(.secondary)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(info.branch, forType: .string)
+                    } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.borderless).help("拷贝分支名")
+                }
+                Text(info.repoRoot.path)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                Divider()
+                HStack(spacing: 10) {
+                    Text(info.summaryText).font(.system(size: 12))
+                    Spacer()
+                    if info.ahead > 0 || info.behind > 0 {
+                        Text("↑\(info.ahead) ↓\(info.behind)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                if info.degraded {
+                    Text("为避免大型仓库编译期间占用 CPU，超过 500ms 自动降级为仅显示分支名。").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Divider()
+                HStack(spacing: 8) {
+                    Button("刷新状态") { tab.refreshGitStatus(immediate: true) }.controlSize(.small)
+                    Button("在终端打开") { showPopover = false; app.openInTerminal(info.repoRoot) }.controlSize(.small)
+                    Spacer()
+                    Button("关闭显示") { showPopover = false; app.showGitStatus = false }.controlSize(.small).buttonStyle(.link)
+                }
+            }
+            .padding(12).frame(width: 290)
+        }
     }
 }
 

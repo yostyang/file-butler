@@ -59,6 +59,8 @@ final class TabModel: ObservableObject, Identifiable {
     private var watcher: FolderWatcher?, watchedPath = ""
     private var query: NSMetadataQuery?
     private var observers: [NSObjectProtocol] = []
+    private let gitController = GitStatusController()
+    private var gitSettingObserver: NSObjectProtocol?
 
     var title: String {
         if let t = tagFilter { return "标签：\(t)" }
@@ -105,9 +107,16 @@ final class TabModel: ObservableObject, Identifiable {
         sortKey = Settings.defaultSortKey
         asc = Settings.defaultSortAsc
         chrome.viewMode = mode; chrome.sortKey = sortKey; chrome.asc = asc
+        gitSettingObserver = NotificationCenter.default.addObserver(forName: .fbGitStatusSettingChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshGitStatus(immediate: true)
+        }
         reload()
     }
-    deinit { watcher?.stop(); query?.stop(); observers.forEach { NotificationCenter.default.removeObserver($0) } }
+    deinit {
+        watcher?.stop(); query?.stop(); gitController.cancel()
+        if let o = gitSettingObserver { NotificationCenter.default.removeObserver(o) }
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
 
     func navigate(_ url: URL, record: Bool = true) {
         let u = url.standardizedFileURL
@@ -161,6 +170,7 @@ final class TabModel: ObservableObject, Identifiable {
         let key = sortKey, ascending = asc, grp = groupKey, searchingNow = searchActive
         let isTrash = app.map { samePath(p, $0.trashURL) } ?? false
         let extTrashes = isTrash ? (app?.externalTrashDirs ?? []) : []
+        refreshGitStatus(immediate: false)
         DispatchQueue.global(qos: .userInitiated).async {
             let (res, err, denied) = isTrash
                 ? loadMergedTrash(primary: p, extraDirs: extTrashes, hidden: hidden)
@@ -198,6 +208,18 @@ final class TabModel: ObservableObject, Identifiable {
                 self.app?.noteTags(res)
                 if !self.selection.isEmpty { self.app?.selectionDidChange(self) }
                 self.watch()
+            }
+        }
+    }
+    /// 轻量 Git 状态刷新：仅在开启开关且不在全局搜索/废纸篓时触发（默认 1.5s 尾随防抖，超过 500ms 自动降级为仅读 .git/HEAD）
+    func refreshGitStatus(immediate: Bool = false) {
+        let isTrash = app.map { samePath(path, $0.trashURL) } ?? false
+        let enabled = (app?.showGitStatus ?? false) && !isGlobalSearch && !isTrash
+        gitController.schedule(dir: path, enabled: enabled, immediate: immediate) { [weak self] info in
+            guard let self = self else { return }
+            if self.chrome.gitInfo != info {
+                self.chrome.gitInfo = info
+                NotificationCenter.default.post(name: .fbGitStatusUpdated, object: self)
             }
         }
     }
@@ -383,6 +405,7 @@ final class TabChrome: ObservableObject {
     @Published var tagFilter: String?
     @Published var matchMode: SearchMatch = .name
     @Published var hasSelection = false
+    @Published var gitInfo: GitRepoInfo? = nil
     func set<T: Equatable>(_ k: ReferenceWritableKeyPath<TabChrome, T>, _ v: T) { if self[keyPath: k] != v { self[keyPath: k] = v } }
 }
 

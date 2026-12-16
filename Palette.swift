@@ -72,6 +72,10 @@ enum PaletteEngine {
         }
         add(app.showHidden ? "不显示隐藏文件" : "显示隐藏文件", "hidden files dot 隐藏", "eye", "⇧⌘.") { app.showHidden.toggle() }
         add(app.calcFolderSizes ? "关闭列表中计算文件夹大小" : "列表中计算文件夹大小", "folder size 文件夹大小 体积 列表", "chart.bar.xaxis") { app.calcFolderSizes.toggle() }
+        add(app.showGitStatus ? "关闭 Git 分支与文件状态显示" : "开启 Git 分支与文件状态显示", "git status branch 分支 状态 仓库", "point.topleft.down.curvedto.point.bottomright.up") { app.showGitStatus.toggle() }
+        if tab.chrome.gitInfo != nil {
+            add("刷新当前仓库 Git 状态", "git refresh status 刷新 分支 仓库", "arrow.clockwise") { tab.refreshGitStatus(immediate: true) }
+        }
         add(app.showPreview ? "隐藏预览" : "显示预览", "preview info 预览 信息", "sidebar.right", "⇧⌘P") { app.showPreview.toggle() }
         add(app.showPathBar ? "隐藏路径栏" : "显示路径栏", "path bar 路径", "chevron.right.2", "⌥⌘P") { app.showPathBar.toggle() }
         add(app.dual ? "切换为单栏" : "切换为双栏", "dual pane single 双栏 单栏", "rectangle.split.2x1", "⌥⌘U") { app.dual.toggle() }

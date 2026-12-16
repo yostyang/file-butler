@@ -117,6 +117,7 @@ struct FileButlerApp: App {
                 Divider()
                 Button(app.dual ? "切换为单栏" : "切换为双栏") { app.dual.toggle() }.keyboardShortcut("u", modifiers: [.command, .option])
                 Button(app.showHidden ? "不显示隐藏文件" : "显示隐藏文件") { app.showHidden.toggle() }.keyboardShortcut(".", modifiers: [.command, .shift])
+                Button(app.showGitStatus ? "隐藏 Git 状态" : "显示 Git 状态") { app.showGitStatus.toggle() }
                 Button(app.showPreview ? "隐藏信息面板" : "显示信息面板") { app.showPreview.toggle() }.keyboardShortcut("i", modifiers: [.command, .option])
                 Divider()
             }
