@@ -926,9 +926,12 @@ final class AppState: ObservableObject {
         let urls = withoutNested(urls)
         guard !urls.isEmpty else { return }
         let p = beginOp(mode == .move ? "移动" : "拷贝", count: urls.count, kind: (mode == .move || (mode == .auto && sameVolume(urls[0], dir))) ? .move : .copy, first: urls[0].lastPathComponent, dest: dir.lastPathComponent)
-        let srcDirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
-        queueForDestination(dir).async { [weak self] in
-            let r = FileOps.transfer(urls, to: dir, mode: mode, progress: p, resolve: { n, mv in self?.askConflict(n, move: mv, multi: p.conflictsLeft > 1) ?? (.stop, false) })
+        let targetDir = dir.standardizedFileURL
+        queueForDestination(targetDir).async { [weak self] in
+            let srcDirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+            let r = FileOps.transfer(urls, to: targetDir, mode: mode, progress: p, resolve: { n, mv in self?.askConflict(n, move: mv, multi: p.conflictsLeft > 1) ?? (.stop, false) })
+            let movedSrc = r.moved.map { $0.0 }
+            let landed = Set((r.moved.map { $0.1 } + r.copied).map { $0.standardizedFileURL })
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.endOp(p); resetDisplayNames()
@@ -937,10 +940,9 @@ final class AppState: ObservableObject {
                 if !r.moved.isEmpty { ops.append(.moved(r.moved)) }
                 if !r.copied.isEmpty { ops.append(.created(r.copied)) }
                 if ops.count == 1 { self.recordUndo(ops[0]) } else if !ops.isEmpty { self.recordUndo(.group(ops)) }
-                self.removeFromLists(r.moved.map { $0.0 })
-                let landed = Set((r.moved.map { $0.1 } + r.copied).map { $0.standardizedFileURL })
-                for p in self.panes { for t in p.tabs where t.path.path == dir.standardizedFileURL.path && !landed.isEmpty { t.selection = landed } }
-                self.reload(dirs: [dir] + srcDirs)
+                self.removeFromLists(movedSrc)
+                for p in self.panes { for t in p.tabs where t.path.path == targetDir.path && !landed.isEmpty { t.selection = landed } }
+                self.reload(dirs: [targetDir] + srcDirs)
                 if !r.errs.isEmpty { self.showError("部分操作未完成", r.errs.joined(separator: "\n")) }
                 done?(r)
             }
@@ -949,13 +951,14 @@ final class AppState: ObservableObject {
     func trash(_ urls: [URL], done: ((Bool) -> Void)? = nil) {
         guard !urls.isEmpty else { NSSound.beep(); done?(false); return }
         let p = beginOp("移到废纸篓", count: urls.count, kind: .trash, first: urls[0].lastPathComponent)
-        let dirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
         trashQueue.async {
+            let dirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
             let r = FileOps.trash(urls, progress: p)
+            let trashedSrc = r.done.map { $0.0 }
             DispatchQueue.main.async {
                 self.endOp(p)
                 if !r.done.isEmpty { self.recordUndo(.trashed(r.done)) }
-                self.removeFromLists(r.done.map { $0.0 })
+                self.removeFromLists(trashedSrc)
                 self.reload(dirs: dirs + [self.trashURL], includeBackground: true)
                 if !r.errs.isEmpty { self.showError("无法移到废纸篓", r.errs.joined(separator: "\n"), fda: r.perm) }
                 done?(!r.done.isEmpty)

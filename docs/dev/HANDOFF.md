@@ -1,22 +1,22 @@
 # 文件管家（File Butler）接力开发交接文档
 
-> 最后更新：2026-12-16  
+> 最后更新：2026-12-17  
 > 仓库地址：https://github.com/yostyang/file-butler  
 > 本地工作目录：`/Users/yost/yostyang/yost-dev-soft/file-butler`（分支：`main`）  
-> 已发布最新版本：`v0.9.0`（commit `a1667cb`）  
-> 本地待验收/待发布改动：`v0.9.1`（10 个已修改文件，未提交；已通过全量回归测试并安装至 `/Applications/文件管家.app`）
+> 已发布最新版本：`v1.0.0`（commit `54fbec5`）  
+> 当前待发布收口：`v1.0.1`（构建 SDK 自动回退、`release.sh` 变量边界修复、2000+ 文件传输主线程峰值优化与交接文档同步）
 
 ---
 
 ## 一、核心开发红线（接力时必须严格遵守）
 
 1. **纯原生零第三方依赖**
-   - 仅使用 Swift 5 + SwiftUI + AppKit + macOS 系统框架（`Foundation`、`DiskArbitration`、`QuickLookThumbnailing`、`AVFoundation`、`ImageIO`、`CryptoKit`、`SQLite3`、`CoreServices`）及系统内置 CLI（`/usr/bin/unzip`、`/usr/bin/tar`、`/usr/bin/zip`、`/usr/bin/ditto`）。
+   - 仅使用 Swift 5 + SwiftUI + AppKit + macOS 系统框架（`Foundation`、`DiskArbitration`、`QuickLookThumbnailing`、`AVFoundation`、`ImageIO`、`CryptoKit`、`SQLite3`、`CoreServices`）及系统内置 CLI（`/usr/bin/git`、`/usr/bin/unzip`、`/usr/bin/tar`、`/usr/bin/zip`、`/usr/bin/ditto`）。
    - 最低系统版本：macOS 13.0，产物为 Universal 二进制（`arm64` + `x86_64`）。
 2. **CPU 与内存尽量贴近 macOS 访达**
-   - **零后台轮询**：所有刷新均为事件驱动（`FSEvents` 文件级监听、`DiskArbitration` 磁盘挂载/卸载回调、`NSWorkspace` 通知）。
+   - **零后台轮询**：所有刷新均为事件驱动（`FSEvents` 文件级监听、`DiskArbitration` 磁盘挂载/卸载回调、`NSWorkspace` 通知）；Git 状态探测仅在 `.git` 仓库内以 `1.5s` 尾随防抖低优先级执行，超过 `500ms` 自动中止并降级直读 `.git/HEAD`。
    - **禁用重量级运行时**：Markdown/代码/表格预览均用原生 AppKit/SwiftUI，严禁引入 `WKWebView`。
-   - **后台任务必须可取消且限流**：目录扫描、搜索、缩略图、文件夹大小计算都需支持 `CancelToken`、条目/时间上限，滚出可视区或关闭面板立即取消。
+   - **后台任务必须可取消且限流**：目录扫描、搜索、缩略图、文件夹大小计算、Git 状态探测都需支持取消、条目/时间上限，滚出可视区或关闭面板立即取消。
 3. **数据安全第一（可撤销底线）**
    - 所有常规删除、同步覆盖旧文件、空间分析清理均走 `FileManager.trashItem` 移入废纸篓，并记入 `AppState.undoStack`（上限 50 步，支持 `⌘Z` / `⌥⌘Z` 撤销与 `⇧⌘Z` / `⌥⇧⌘Z` 重做）。
    - 仅在废纸篓内部右键提供带二次确认的「立即删除…」与「清倒废纸篓…」。
@@ -26,38 +26,18 @@
 
 ---
 
-## 二、当前精确状态与下一步立即要做的事
+## 二、当前精确状态（`v1.0.0` 已发布 / `v1.0.1` 稳态收口）
 
-### 1. 当前工作区未提交的 `v0.9.1` 改动（已通过全量测试并安装到 `/Applications/文件管家.app`）
-
-以下 5 项功能已完成编码、自测与正式版安装，正在等用户验收：
-
-1. **中文拼音全拼 / 首字母搜索**（[Search.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Search.swift) `PinyinMatcher`、[Palette.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Palette.swift)、[TabModel.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/TabModel.swift)、[Controller.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Controller.swift)）：基于系统 `CFStringTransform` + `NSCache`（上限 4000），支持命令面板、当前目录过滤与键入定位。
-2. **路径栏 `>` 箭头下拉切换同级文件夹**（[Views.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Views.swift) `PathSegmentsView.popSiblings`）：点按时临时读取父目录一级子文件夹弹出菜单，零常驻 IO，不改变路径栏像素外观。
-3. **`⇧⌘T` 恢复最近关闭的标签页**（[TabModel.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/TabModel.swift) `PaneModel.closedTabs`、[Model.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Model.swift) `reopenClosedTab`、[App.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/App.swift)、[Palette.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Palette.swift)）：每栏最多保留 15 个关闭标签快照，原位恢复路径、视图模式与排序。
-4. **纯本地自然语言搜索条件解析**（[Search.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Search.swift) `parseNaturalQuery`、[Views.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Views.swift) `SearchBox.updateSuggestions`）：离线 0ms 解析「上周的视频」「今天 跑步 > 100MB 照片」等短语，在搜索建议弹出「✨ 智能筛选」一键转为结构化条件行。
-5. **右键「新建文件」模板**（[FileOps.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/FileOps.swift) `FileTemplate` / `newFile`、[Model.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Model.swift)、[Menus.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Menus.swift)、[Palette.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Palette.swift)）：支持 `.md` / `.txt` / `.json` / `.sh` 模板，新建后自动就地重命名并支持撤销。
-
-**最近一次完整测试基线（`v0.9.1`）**：
-- 文件操作自测：**180 通过，0 失败**
+**最近一次完整发布基线（`v1.0.0`，commit `54fbec5`）**：
+- 文件操作自测：**186 通过，0 失败**（含 6 项 Git 状态感知自测）
 - 界面与 `< 50ms` 阻塞测试：**264 通过，0 失败**
 - Golden 基准截图对比：**19 通过，0 失败**
+- GitHub Release：`v1.0.0` 已附带独立 `SHA256SUMS` 校验文件；`build.sh` / `release.sh` 已就绪 Apple Developer ID 公证与 Homebrew Cask 模板（`packaging/homebrew/file-butler.rb`）。
 
-### 2. 用户确认验收后，发布 `v0.9.1` 的标准步骤
-
-1. 更新版本号与文档：[CHANGELOG.md](file:///Users/yost/yostyang/yost-dev-soft/file-butler/CHANGELOG.md)、[README.md](file:///Users/yost/yostyang/yost-dev-soft/file-butler/README.md)、[docs/index.html](file:///Users/yost/yostyang/yost-dev-soft/file-butler/docs/index.html)（把 `v0.9.0` 升级到 `v0.9.1`）。
-2. 提交工作区全部改动（**注意不要提前改 `Info.plist`**，`release.sh` 会自动更新 `CFBundleShortVersionString` 并递增 `CFBundleVersion`）。
-3. 执行发布脚本：
-   ```bash
-   cd /Users/yost/yostyang/yost-dev-soft/file-butler
-   ./release.sh 0.9.1 "### 新功能与改进
-   - 中文拼音全拼/首字母搜索（⌘K、当前目录过滤与键入定位）
-   - 路径栏 > 箭头下拉一键切换同级文件夹
-   - ⇧⌘T 恢复最近关闭的标签页
-   - 纯本地自然语言搜索条件解析（如「上周的视频」「> 100MB 照片」）
-   - 右键「文件管家 ▸ 新建文件」常用模板（.md/.txt/.json/.sh）"
-   rm -rf build build-test
-   ```
+### `v1.0.1` 稳态改动清单
+1. **`build.sh` 自动兼容 SDK**：未显式设置 `SDKROOT` 且默认 CLT 指向 `MacOSX27.*`（缺少 `SwiftUIMacros` 插件）时，自动回退同目录的 `MacOSX26.5.sdk` / `MacOSX26.sdk`。
+2. **`Model.swift` 主线程减负**：将 `transfer` 与 `trash` 中大批量 URL 规范化（`standardizedFileURL`）与父目录去重计算移出主线程，压低 2000+ 文件移动/删除的主线程峰值。
+3. **`release.sh` 尾部输出修复**（commit `2c3f00e`）：修复 `${H1}` 紧跟中文括号在 `set -u` 下触发 `unbound variable` 的问题。
 
 ---
 
@@ -67,7 +47,8 @@
 | :--- | :--- |
 | [App.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/App.swift) | App 入口、主窗口 Scene、顶部菜单栏与全局快捷键 |
 | [Model.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Model.swift) | `AppState` 全局状态、卷监听（`DiskArbitration` + `/Volumes` `FSEvents`）、并发分目标队列、废纸篓快队列、外部终端/代码编辑器打开、置顶文件夹、保存布局、撤销/重做栈 |
-| [TabModel.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/TabModel.swift) | 单标签页状态、`FSEvents` 刷新、排序/分组惰性缓存、Spotlight/searchfs 检索、`PaneModel`（含 `closedTabs`）、`OpStatus`、`TabChrome` |
+| [TabModel.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/TabModel.swift) | 单标签页状态、`FSEvents` 刷新、排序/分组惰性缓存、Spotlight/searchfs 检索、`PaneModel`（含 `closedTabs`）、`OpStatus`、`TabChrome`（含 `gitInfo`） |
+| [GitStatus.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/GitStatus.swift) | 轻量 Git 仓库探测与状态解析引擎（`.git` 向上探测、porcelain v1 解析、500ms 超时降级直读 `.git/HEAD`、`1.5s` 尾随防抖调度器） |
 | [FileOps.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/FileOps.swift) | 底层文件操作（目录读取、合并废纸篓读取、拷贝/移动/废纸篓、撤销与逆操作 `undoWithInverse`、单目录/跨目录 ZIP、新建文件模板） |
 | [Transfer.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Transfer.swift) / [Progress.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Progress.swift) | 访达式进度窗口、字节流进度、`OpCenter` 多任务并发队列面板 |
 | [Views.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Views.swift) | 主布局、`CompactToolbarActions`、`SearchBox` + `SearchToolbarAnchor`、侧边栏（2×2 置顶磁贴/废纸篓/卷进度条/底部工作区条）、`TabBar`、`PathBar`（含 `>` 同级下拉）、状态栏与「操作足迹」 |
@@ -103,23 +84,21 @@
 6. **命令行常用验证指令**：
    ```bash
    cd /Users/yost/yostyang/yost-dev-soft/file-butler
-   ./test.sh --selftest-only      # 快速编译测试版 + 运行 180 项文件操作自测
+   ./test.sh --selftest-only      # 快速编译测试版 + 运行 186 项文件操作自测
    FB_REQUIRE_SIGNING=1 ./test.sh # 完整 4 步测试（含签名验证 + 264 项界面测试 + 19 张 Golden 截图）
    NODMG=1 ./build.sh             # 仅编译正式版 build/文件管家.app（不含测试代码）
    ```
 
 ---
 
-## 五、后续 `v1.0` 规划路线图
+## 五、后续 `v1.1+` 规划路线图
 
-完成 `v0.9.1` 验收与发布后，下一阶段目标为 **`v1.0.0` 正式版**：
-
-1. **轻量 Git 仓库分支与文件状态感知（可开关）**
-   - 仅在检测到向上存在 `.git` 目录时异步触发（`>= 1.5s` trailing debounce + 后台低优先级执行 `git status --porcelain -b --untracked-files=normal`）。
-   - 大仓库执行超过 `500ms` 自动中止并降级为仅读取 `.git/HEAD` 显示当前分支名，保证编译期间零 CPU 抖动；可在显示选项/设置中一键关闭。
-2. **分发信任链升级**
-   - Release 自动生成并上传独立的 `SHA256SUMS` 校验资产文件。
-   - 建立 `yostyang/homebrew-tap`，支持 `brew install --cask file-butler` 一键安装与升级。
-   - 若用户已准备好付费 **Apple Developer ID Application** 证书，在 [release.sh](file:///Users/yost/yostyang/yost-dev-soft/file-butler/release.sh) 中接入 `xcrun notarytool submit --wait` 与 `xcrun stapler staple`，彻底消除外发时的 Gatekeeper 拦截。
-3. **v1.0 官网与文档封板**
-   - 同步更新 [README.md](file:///Users/yost/yostyang/yost-dev-soft/file-butler/README.md)（「纯离线零遥测安全架构说明」）与 [docs/index.html](file:///Users/yost/yostyang/yost-dev-soft/file-butler/docs/index.html) 宣传页特性展示。
+1. **`v1.0.1` 稳态与分发闭环**：
+   - 推出 `build.sh` 自动 SDK 回退、`release.sh` 变量边界修复（`2c3f00e`）、大批量移动/废纸篓主线程减负，并落地 `yostyang/homebrew-tap`（写入真实 `SHA256SUMS`）。
+2. **`v1.1.0` 高频日用效率升级**：
+   - 目录内纯本地文件内容搜索（流式扫描、自动跳过二进制与 `.git`/`node_modules`、行号上下文预览、严格取消与限流）。
+   - 最近访问文件夹快跳（如 `⌘E` / `⌘K` 置顶分组，支持拼音模糊直达）。
+   - Git 状态弹窗一键过滤「只看当前已修改文件」（复用内存 `fileStates`，零新子进程）。
+3. **`v1.2.0` 差异化大方向（按需二选一）**：
+   - **方向 A**：原生网络卷连接管理器（SMB / WebDAV 收藏、钥匙串凭据、一键挂载/卸载与断线保护）。
+   - **方向 B**：预览式本地智能整理规则（下载目录/相机素材按日期与类型一键归档，全部走撤销栈）。

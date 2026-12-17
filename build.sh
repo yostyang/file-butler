@@ -12,6 +12,19 @@ else
   SRC="$APP_SRC"
   FLAGS=""
 fi
+# 兼容 macOS 27 Beta CLT 默认 SDK 缺少 SwiftUIMacros 插件的情况：未显式指定 SDKROOT 时自动回退到同目录的 MacOSX26 SDK
+if [ -z "${SDKROOT:-}" ]; then
+  DEFAULT_SDK="$(xcrun --show-sdk-path 2>/dev/null || true)"
+  if [[ "$DEFAULT_SDK" == */MacOSX.sdk ]]; then
+    SDK_REAL="$(readlink "$DEFAULT_SDK" 2>/dev/null || true)"
+    SDK_DIR="$(dirname "$DEFAULT_SDK")"
+    if [[ "$SDK_REAL" == MacOSX27* ]] && [ -d "$SDK_DIR/MacOSX26.5.sdk" ]; then
+      export SDKROOT="$SDK_DIR/MacOSX26.5.sdk"
+    elif [[ "$SDK_REAL" == MacOSX27* ]] && [ -d "$SDK_DIR/MacOSX26.sdk" ]; then
+      export SDKROOT="$SDK_DIR/MacOSX26.sdk"
+    fi
+  fi
+fi
 swiftc -O -parse-as-library -swift-version 5 $FLAGS -target arm64-apple-macos13 $SRC -o fb_arm
 swiftc -O -parse-as-library -swift-version 5 $FLAGS -target x86_64-apple-macos13 $SRC -o fb_x86
 lipo -create fb_arm fb_x86 -output FileButler; rm -f fb_arm fb_x86

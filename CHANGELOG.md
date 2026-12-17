@@ -1,5 +1,12 @@
 # 更新日志（Changelog）
 
+## v1.0.1
+- **大批量移动 / 废纸篓主线程峰值优化**：将 `transfer` 与 `trash` 中批量 URL 规范化（`standardizedFileURL`）与父目录去重计算移至后台队列执行，降低 2000+ 文件移动时的主线程阻塞峰值，为 `< 50ms` 红线留出更充裕的安全余量
+- **构建与发布脚本稳态修复**：
+  - `build.sh` 新增 macOS 27 Beta CLT 默认 SDK 缺少 `SwiftUIMacros` 时的自动回退探测（优先切回同目录 `MacOSX26.5.sdk` / `MacOSX26.sdk`），运行 `./test.sh` 与 `./release.sh` 不再需要手动指定 `SDKROOT`
+  - 修复 `release.sh` 结束提示中 `${H1}` 变量边界在 `set -u` 下误报 `unbound variable` 的问题
+- **交接与工程文档同步**：更新 `docs/dev/HANDOFF.md` 至 `v1.0.0` 发布后基线（186 自测 / 264 界面测试 / 19 基准截图）
+
 ## v1.0.0
 - **轻量 Git 仓库分支与文件状态感知（可开关）**：
   - 仅在向上探测到 `.git`（兼容普通仓库与 worktree / submodule 的 `.git` 文件）时异步触发，非 Git 目录零子进程、零额外 IO
