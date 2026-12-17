@@ -34,6 +34,7 @@ let package = Package(
                 "BatchRename.swift",
                 "Bench.swift",
                 "Browse.swift",
+                "ContentSearch.swift",
                 "Controller.swift",
                 "DirSync.swift",
                 "FastSearch.swift",

@@ -22,6 +22,7 @@ final class TabModel: ObservableObject, Identifiable {
     @Published var matchMode: SearchMatch = .name { didSet { if matchMode != oldValue { refreshSearch(); chrome.set(\.matchMode, matchMode) } } }
     @Published var criteria: [SearchCriterion] = [] { didSet { if criteria != oldValue { criteriaChanged() } } }
     @Published var tagFilter: String? { didSet { chrome.set(\.tagFilter, tagFilter) } }
+    @Published var gitModifiedOnly = false { didSet { if gitModifiedOnly != oldValue { chrome.set(\.gitModifiedOnly, gitModifiedOnly); recompute() } } }
     /// 工具栏只观察这个小对象：选中、列表内容变化时工具栏不重排（大目录 ⌘A、批量操作不卡）
     let chrome = TabChrome()
     var searchResults: [FileItem] = []
@@ -123,11 +124,11 @@ final class TabModel: ObservableObject, Identifiable {
         if searchActive { clearSearch() }
         guard u.path != path.path else { reload(); return }
         if record { back.append(path); fwd.removeAll() }
-        path = u; selection = []; error = nil; permissionDenied = false; columnChain = []
+        path = u; selection = []; error = nil; permissionDenied = false; columnChain = []; gitModifiedOnly = false
         reload(); app?.visited(u)
     }
-    func goBack() { guard let p = back.popLast() else { NSSound.beep(); return }; fwd.append(path); path = p; selection = []; columnChain = []; reload(); app?.visited(p) }
-    func goForward() { guard let p = fwd.popLast() else { NSSound.beep(); return }; back.append(path); path = p; selection = []; columnChain = []; reload(); app?.visited(p) }
+    func goBack() { guard let p = back.popLast() else { NSSound.beep(); return }; fwd.append(path); path = p; selection = []; columnChain = []; gitModifiedOnly = false; reload(); app?.visited(p) }
+    func goForward() { guard let p = fwd.popLast() else { NSSound.beep(); return }; back.append(path); path = p; selection = []; columnChain = []; gitModifiedOnly = false; reload(); app?.visited(p) }
     func goUp() {
         let p = path.deletingLastPathComponent()
         guard p.path != path.path else { NSSound.beep(); return }
@@ -142,9 +143,14 @@ final class TabModel: ObservableObject, Identifiable {
         Settings.defaultSortKey = sortKey; Settings.defaultSortAsc = asc
     }
     func recompute() {
-        if isGlobalSearch { display = sortItems(searchResults.filter(clientMatch), key: sortKey, asc: asc) }
-        else if searchActive { display = items.filter { (searchText.isEmpty || PinyinMatcher.matches(searchText, in: $0.name)) && clientMatch($0) } }
-        else { display = items }
+        var base: [FileItem]
+        if isGlobalSearch { base = sortItems(searchResults.filter(clientMatch), key: sortKey, asc: asc) }
+        else if searchActive { base = items.filter { (searchText.isEmpty || PinyinMatcher.matches(searchText, in: $0.name)) && clientMatch($0) } }
+        else { base = items }
+        if !isGlobalSearch, gitModifiedOnly, let git = chrome.gitInfo, !git.degraded {
+            base = base.filter { git.state(for: $0.url, isDir: $0.isFolderLike) != nil }
+        }
+        display = base
         version += 1
     }
     /// 客户端逐条套用搜索条件。「内容」条件由 Spotlight 谓词承担，客户端不重复读文件。
@@ -219,6 +225,11 @@ final class TabModel: ObservableObject, Identifiable {
             guard let self = self else { return }
             if self.chrome.gitInfo != info {
                 self.chrome.gitInfo = info
+                if info == nil || info?.degraded == true {
+                    if self.gitModifiedOnly { self.gitModifiedOnly = false }
+                } else if self.gitModifiedOnly {
+                    self.recompute()
+                }
                 NotificationCenter.default.post(name: .fbGitStatusUpdated, object: self)
             }
         }
@@ -406,6 +417,7 @@ final class TabChrome: ObservableObject {
     @Published var matchMode: SearchMatch = .name
     @Published var hasSelection = false
     @Published var gitInfo: GitRepoInfo? = nil
+    @Published var gitModifiedOnly = false
     func set<T: Equatable>(_ k: ReferenceWritableKeyPath<TabChrome, T>, _ v: T) { if self[keyPath: k] != v { self[keyPath: k] = v } }
 }
 

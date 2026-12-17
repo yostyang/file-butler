@@ -114,6 +114,7 @@ final class AppState: ObservableObject {
     @Published var sizeReq: SizeReq?
     @Published var imageBatchReq: ImageBatchReq?
     @Published var dirSyncReq: DirSyncReq?
+    @Published var contentSearchReq: ContentSearchReq?
     @Published var calcFolderSizes: Bool = Settings.calcFolderSizes {
         didSet {
             Settings.calcFolderSizes = calcFolderSizes
@@ -260,7 +261,7 @@ final class AppState: ObservableObject {
     }
     func visited(_ u: URL) {
         recents.removeAll { $0.path == u.path }; recents.insert(u, at: 0)
-        if recents.count > 15 { recents.removeLast(recents.count - 15) }
+        if recents.count > 30 { recents.removeLast(recents.count - 30) }
         Settings.recents = recents; touch()
     }
     /// 侧边栏显示的「最近访问」：所在磁盘没有装载（外置盘拔掉了）的记录先不显示，记录本身保留，
@@ -702,6 +703,11 @@ final class AppState: ObservableObject {
         let t1 = panes.count > 1 ? panes[1].tab : t0
         let r = (t1.viewMode == .column && !t1.isGlobalSearch ? t1.columnChain.last : nil) ?? t1.path
         dirSyncReq = DirSyncReq(left: l.standardizedFileURL, right: r.standardizedFileURL)
+    }
+    func openContentSearch(in dir: URL? = nil) {
+        let t = activeTab
+        let root = dir ?? (t.viewMode == .column && !t.isGlobalSearch ? t.columnChain.last : nil) ?? t.path
+        contentSearchReq = ContentSearchReq(root: root.standardizedFileURL)
     }
     func beginImageBatch(_ urls: [URL]) {
         let imgs = urls.filter { isImageFile($0) }

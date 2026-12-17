@@ -73,8 +73,11 @@ enum PaletteEngine {
         add(app.showHidden ? "不显示隐藏文件" : "显示隐藏文件", "hidden files dot 隐藏", "eye", "⇧⌘.") { app.showHidden.toggle() }
         add(app.calcFolderSizes ? "关闭列表中计算文件夹大小" : "列表中计算文件夹大小", "folder size 文件夹大小 体积 列表", "chart.bar.xaxis") { app.calcFolderSizes.toggle() }
         add(app.showGitStatus ? "关闭 Git 分支与文件状态显示" : "开启 Git 分支与文件状态显示", "git status branch 分支 状态 仓库", "point.topleft.down.curvedto.point.bottomright.up") { app.showGitStatus.toggle() }
-        if tab.chrome.gitInfo != nil {
+        if let git = tab.chrome.gitInfo {
             add("刷新当前仓库 Git 状态", "git refresh status 刷新 分支 仓库", "arrow.clockwise") { tab.refreshGitStatus(immediate: true) }
+            if !git.degraded {
+                add(tab.gitModifiedOnly ? "取消仅看 Git 已修改文件" : "只看 Git 已修改文件", "git modified filter 变更 修改 过滤", "line.3.horizontal.decrease.circle") { tab.gitModifiedOnly.toggle() }
+            }
         }
         add(app.showPreview ? "隐藏预览" : "显示预览", "preview info 预览 信息", "sidebar.right", "⇧⌘P") { app.showPreview.toggle() }
         add(app.showPathBar ? "隐藏路径栏" : "显示路径栏", "path bar 路径", "chevron.right.2", "⌥⌘P") { app.showPathBar.toggle() }
@@ -108,6 +111,8 @@ enum PaletteEngine {
             add("清空文件架（不改动文件）", "shelf clear 文件架 清空", "xmark.bin") { app.shelf.clear() }
         }
         add("搜索当前文件夹", "find search 搜索", "magnifyingglass", "⌘F") { app.searchFocus += 1 }
+        add("在当前文件夹搜索文件内容…", "grep content text search 内容 全文 正文 搜索", "doc.text.magnifyingglass", "⇧⌘F") { app.openContentSearch() }
+        add("最近访问文件夹快跳…", "recent folders jump 最近 访问 快跳 历史", "clock.arrow.circlepath", "⌘E") { app.toggleRecentFolders() }
         add("空间分析", "disk usage size 空间", "chart.pie", "⌥⌘S") { app.sizeReq = SizeReq(url: tab.path) }
         add(app.isPinned(tab.path) ? "取消置顶当前文件夹" : "置顶当前文件夹", "pin 置顶 固定", app.isPinned(tab.path) ? "pin.slash" : "pin") { app.togglePin() }
         add("把当前文件夹加入书签", "bookmark 书签", "bookmark", "⇧⌘B") { app.addBookmark() }
@@ -152,6 +157,54 @@ enum PaletteEngine {
                            symbol: f.isDir ? "folder.fill" : "doc", shortcut: "", kind: f.isDir ? .folder : .file, score: score) { alt in
             if alt && !f.isDir { NSWorkspace.shared.open(f.url) } else { app.go(f.url) }
         }
+    }
+    /// ⌘E 最近访问文件夹快跳数据源（零磁盘 IO：最近访问最多 30 个 + 置顶 + 书签）
+    static func recentFoldersSnapshot(_ app: AppState) -> [FileCand] {
+        var out: [FileCand] = [], seen = Set<String>()
+        func put(_ u: URL, _ s: String, alias: String? = nil) {
+            let std = u.standardizedFileURL
+            if seen.insert(std.path).inserted {
+                out.append(FileCand(url: std, isDir: true, source: s, alias: alias))
+            }
+        }
+        for u in app.visibleRecents { put(u, "最近访问") }
+        for p in app.visiblePinnedFolders { put(p.url, "置顶", alias: p.alias) }
+        for u in app.bookmarks { put(u, "书签") }
+        return out
+    }
+    /// ⌘E 快跳排序：保留最近访问先后顺序，输入时按名称/别名/路径拼音模糊匹配
+    static func rankRecentFolders(_ query: String, folders: [FileCand], app: AppState, limit: Int = 40) -> [PaletteItem] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        func makeItem(_ f: FileCand, score: Int) -> PaletteItem {
+            let title = (f.alias?.isEmpty == false ? f.alias! : (f.url.path == "/" ? rootVolumeName : f.url.lastPathComponent))
+            return PaletteItem(
+                id: "recent:" + f.url.path,
+                title: title,
+                subtitle: abbreviate(f.url.deletingLastPathComponent().path) + " · " + f.source,
+                symbol: f.source == "置顶" ? "pin.fill" : (f.source == "书签" ? "bookmark.fill" : "clock.arrow.circlepath"),
+                shortcut: "",
+                kind: .folder,
+                score: score
+            ) { cmd in
+                let opt = NSEvent.modifierFlags.contains(.option)
+                if opt { app.openInOtherPane(f.url) }
+                else if cmd { app.openInNewTab(f.url) }
+                else { app.go(f.url) }
+            }
+        }
+        if q.isEmpty {
+            return Array(folders.prefix(limit).map { makeItem($0, score: 0) })
+        }
+        var out: [PaletteItem] = []
+        for f in folders {
+            let sName = score(q, f.url.lastPathComponent) ?? -1
+            let sAlias = f.alias.flatMap { score(q, $0) } ?? -1
+            let sPath = (score(q, abbreviate(f.url.path)) ?? -1) - 120
+            let best = max(sName, max(sAlias, sPath))
+            if best >= 0 { out.append(makeItem(f, score: best)) }
+        }
+        out.sort { $0.score != $1.score ? $0.score > $1.score : $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return Array(out.prefix(limit))
     }
     /// 排序后的结果：空输入时先列置顶和最近访问的文件夹，再列命令
     static func rank(_ query: String, commands: [PaletteCommand], files: [FileCand], app: AppState, limit: Int = 60) -> [PaletteItem] {
@@ -211,7 +264,9 @@ enum PaletteEngine {
 }
 
 final class PaletteModel: ObservableObject {
+    enum Mode { case all, recentFolders }
     @Published private(set) var visible = false
+    @Published private(set) var mode: Mode = .all
     @Published private(set) var query = ""
     @Published private(set) var results: [PaletteItem] = []
     @Published var selected = 0
@@ -222,20 +277,34 @@ final class PaletteModel: ObservableObject {
     private var commands: [PaletteCommand] = []
     /// 测试用：最近一次扫描访问的条目数
     private(set) var lastVisited = 0
-    func toggle() { visible ? close() : open() }
+    func toggle() { (visible && mode == .all) ? close() : open() }
+    func toggleRecentFolders() { (visible && mode == .recentFolders) ? close() : openRecentFolders() }
     func open() {
         guard let app = app else { return }
         if let w = app.testWindow ?? NSApplication.shared.keyWindow, w.attachedSheet != nil { NSSound.beep(); return }
+        token.cancel()
+        mode = .all
         commands = PaletteEngine.commands(app)
         snapshot = PaletteEngine.snapshot(app)
-        deep = []; query = ""; selected = 0
+        deep = []; query = ""; selected = 0; scanning = false
+        visible = true
+        rebuild()
+    }
+    func openRecentFolders() {
+        guard let app = app else { return }
+        if let w = app.testWindow ?? NSApplication.shared.keyWindow, w.attachedSheet != nil { NSSound.beep(); return }
+        token.cancel()
+        mode = .recentFolders
+        commands = []
+        snapshot = PaletteEngine.recentFoldersSnapshot(app)
+        deep = []; query = ""; selected = 0; scanning = false
         visible = true
         rebuild()
     }
     func close(refocus: Bool = true) {
         token.cancel()
         guard visible else { return }
-        visible = false; scanning = false
+        visible = false; scanning = false; mode = .all
         results = []; snapshot = []; deep = []; commands = []; query = ""
         if refocus { app?.focusActiveTable() }
     }
@@ -243,18 +312,22 @@ final class PaletteModel: ObservableObject {
         guard visible, q != query else { return }
         query = q; deep = []
         rebuild(); selected = 0
-        startScan()
+        if mode == .all { startScan() }
     }
     private func rebuild() {
         guard let app = app else { return }
         let keep = results.indices.contains(selected) ? results[selected].id : nil
-        results = PaletteEngine.rank(query, commands: commands, files: snapshot + deep, app: app)
+        if mode == .recentFolders {
+            results = PaletteEngine.rankRecentFolders(query, folders: snapshot, app: app)
+        } else {
+            results = PaletteEngine.rank(query, commands: commands, files: snapshot + deep, app: app)
+        }
         if let k = keep, let i = results.firstIndex(where: { $0.id == k }) { selected = i } else if selected >= results.count { selected = 0 }
     }
     private func startScan() {
         token.cancel(); let tok = CancelToken(); token = tok
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard let app = app, q.count >= 2, PaletteEngine.pathQuery(q) == nil, !q.hasPrefix("/"), !q.hasPrefix("~") else { scanning = false; return }
+        guard mode == .all, let app = app, q.count >= 2, PaletteEngine.pathQuery(q) == nil, !q.hasPrefix("/"), !q.hasPrefix("~") else { scanning = false; return }
         let tab = app.activeTab
         guard !tab.isGlobalSearch else { scanning = false; return }
         let root = tab.viewMode == .column ? (tab.columnChain.last ?? tab.path) : tab.path
@@ -287,6 +360,7 @@ final class PaletteModel: ObservableObject {
 
 extension AppState {
     func togglePalette() { palette.toggle() }
+    func toggleRecentFolders() { palette.toggleRecentFolders() }
 }
 
 /// 覆盖在窗口上的命令面板（点面板外关闭）
@@ -307,13 +381,13 @@ struct PaletteCard: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundStyle(.secondary)
+                Image(systemName: p.mode == .recentFolders ? "clock.arrow.circlepath" : "magnifyingglass").font(.system(size: 17)).foregroundStyle(.secondary)
                 PaletteField(p: p).frame(height: 26)
                 if p.scanning { ProgressView().controlSize(.small) }
             }.padding(.horizontal, 16).frame(height: 54)
             Divider()
             if p.results.isEmpty {
-                Text(p.scanning ? "正在查找…" : "没有匹配的文件、文件夹或命令").font(.system(size: 13)).foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: 60)
+                Text(p.scanning ? "正在查找…" : (p.mode == .recentFolders ? "没有匹配的最近访问文件夹" : "没有匹配的文件、文件夹或命令")).font(.system(size: 13)).foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: 60)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
@@ -331,9 +405,15 @@ struct PaletteCard: View {
             }
             Divider()
             HStack(spacing: 14) {
-                Text("↑↓ 选择"); Text("↩ 打开 / 执行"); Text("⌘↩ 用默认 App 打开文件"); Text("esc 关闭")
-                Spacer()
-                Text("只搜当前文件夹及其下几层、最近访问、书签和文件架")
+                if p.mode == .recentFolders {
+                    Text("↑↓ 选择"); Text("↩ 前往"); Text("⌘↩ 新标签页"); Text("⌥↩ 另一栏"); Text("esc 关闭")
+                    Spacer()
+                    Text("最近访问（最多 30 条）、置顶与书签 · 支持拼音")
+                } else {
+                    Text("↑↓ 选择"); Text("↩ 打开 / 执行"); Text("⌘↩ 用默认 App 打开文件"); Text("esc 关闭")
+                    Spacer()
+                    Text("只搜当前文件夹及其下几层、最近访问、书签和文件架")
+                }
             }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 28)
         }
         .frame(width: 660)
@@ -394,14 +474,17 @@ struct PaletteField: NSViewRepresentable {
     func makeNSView(context: Context) -> PaletteTextField {
         let tf = PaletteTextField(string: "")
         tf.model = p
-        tf.placeholderString = "搜索文件、文件夹或命令…"
+        tf.placeholderString = p.mode == .recentFolders ? "快速跳转最近访问的文件夹（支持拼音）…" : "搜索文件、文件夹或命令…"
         tf.isBordered = false; tf.drawsBackground = false; tf.focusRingType = .none
         tf.font = .systemFont(ofSize: 18); tf.delegate = context.coordinator
         tf.cell?.isScrollable = true; tf.cell?.wraps = false
         tf.setAccessibilityIdentifier("palette-field")
         return tf
     }
-    func updateNSView(_ v: PaletteTextField, context: Context) {}
+    func updateNSView(_ v: PaletteTextField, context: Context) {
+        let ph = p.mode == .recentFolders ? "快速跳转最近访问的文件夹（支持拼音）…" : "搜索文件、文件夹或命令…"
+        if v.placeholderString != ph { v.placeholderString = ph }
+    }
     final class C: NSObject, NSTextFieldDelegate {
         let p: PaletteModel
         init(_ p: PaletteModel) { self.p = p }

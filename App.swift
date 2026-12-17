@@ -79,6 +79,7 @@ struct FileButlerApp: App {
             }
             CommandMenu("前往") {
                 Button("命令面板…") { app.togglePalette() }.keyboardShortcut("k")
+                Button("最近访问文件夹快跳…") { app.toggleRecentFolders() }.keyboardShortcut("e")
                 Divider()
                 Button("后退") { app.activeTab.goBack() }.keyboardShortcut("[")
                 Button("前进") { app.activeTab.goForward() }.keyboardShortcut("]")
@@ -112,6 +113,7 @@ struct FileButlerApp: App {
                 }
                 Divider()
                 Button("搜索") { app.searchFocus += 1 }.keyboardShortcut("f")
+                Button("在当前文件夹搜索文件内容…") { app.openContentSearch() }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Button(app.showPreview ? "隐藏预览" : "显示预览") { app.showPreview.toggle() }.keyboardShortcut("p", modifiers: [.command, .shift])
                 Button(app.showPathBar ? "隐藏路径栏" : "显示路径栏") { app.showPathBar.toggle() }.keyboardShortcut("p", modifiers: [.command, .option])
                 Divider()

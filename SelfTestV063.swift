@@ -710,5 +710,105 @@ extension SelfTest {
         }
 
         try? fm.removeItem(at: V10)
+
+        // ===== v1.1.0 自测：纯本地文件内容搜索、⌘E 最近访问文件夹快跳、Git 仅看已修改文件过滤 =====
+        let V11 = root.appendingPathComponent("v11")
+        try? fm.removeItem(at: V11)
+        try? fm.createDirectory(at: V11, withIntermediateDirectories: true)
+
+        // 1) 内容搜索：命中源码/文档，自动跳过 node_modules / .git / 二进制文件（扩展名与 NUL 字节检测）
+        let srcDir = V11.appendingPathComponent("src")
+        let nmDir11 = V11.appendingPathComponent("node_modules/pkg")
+        let gitDir11 = V11.appendingPathComponent(".git")
+        for d in [srcDir, nmDir11, gitDir11] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        let fSwift = srcDir.appendingPathComponent("App.swift")
+        let fMd = srcDir.appendingPathComponent("笔记.md")
+        let fBin = srcDir.appendingPathComponent("blob.dat")
+        let fNm = nmDir11.appendingPathComponent("index.js")
+        let fGit = gitDir11.appendingPathComponent("config")
+        try? "let tokenValue = \"FileButlerMagic\"\n// second line tokenValue\n".write(to: fSwift, atomically: true, encoding: .utf8)
+        try? "这是一份关于 文件管家 的中文说明\n包含 FileButlerMagic 关键字\n".write(to: fMd, atomically: true, encoding: .utf8)
+        var binData = Data("FileButlerMagic".utf8); binData.append(0); binData.append(contentsOf: "binary".utf8)
+        try? binData.write(to: fBin)
+        try? "const x = 'FileButlerMagic';\n".write(to: fNm, atomically: true, encoding: .utf8)
+        try? "FileButlerMagic\n".write(to: fGit, atomically: true, encoding: .utf8)
+
+        var hits1: [ContentSearchHit] = []
+        let stats1 = ContentSearchEngine.search(root: V11, query: "FileButlerMagic", options: ContentSearchOptions(), token: CancelToken()) { batch, _ in
+            hits1.append(contentsOf: batch)
+        }
+        let hitNames1 = Set(hits1.map { $0.url.lastPathComponent })
+        check("文件内容搜索：准确命中文本文件并跳过 node_modules、.git 与含 NUL 的二进制文件",
+              hitNames1 == ["App.swift", "笔记.md"] && stats1.matchedFiles == 2 && stats1.skippedBinaryOrLarge >= 1,
+              "hits=\(hitNames1.sorted()) skipped=\(stats1.skippedBinaryOrLarge)")
+
+        // 2) 内容搜索：区分大小写、全词匹配、扩展名过滤与中文正文检索
+        var optCase = ContentSearchOptions()
+        optCase.caseSensitive = true; optCase.wholeWord = true; optCase.extensionsFilter = "swift"
+        var hitsCase: [ContentSearchHit] = []
+        _ = ContentSearchEngine.search(root: V11, query: "tokenValue", options: optCase, token: CancelToken()) { batch, _ in
+            hitsCase.append(contentsOf: batch)
+        }
+        var hitsCaseMiss: [ContentSearchHit] = []
+        _ = ContentSearchEngine.search(root: V11, query: "token", options: optCase, token: CancelToken()) { batch, _ in
+            hitsCaseMiss.append(contentsOf: batch)
+        }
+        var hitsCN: [ContentSearchHit] = []
+        _ = ContentSearchEngine.search(root: V11, query: "文件管家", options: ContentSearchOptions(), token: CancelToken()) { batch, _ in
+            hitsCN.append(contentsOf: batch)
+        }
+        check("文件内容搜索：区分大小写、全词匹配、扩展名过滤与中文正文检索",
+              hitsCase.count == 1 && hitsCase[0].totalHitsInFile == 2 && hitsCaseMiss.isEmpty &&
+              hitsCN.count == 1 && hitsCN[0].url.lastPathComponent == "笔记.md",
+              "case=\(hitsCase.count) miss=\(hitsCaseMiss.count) cn=\(hitsCN.count)")
+
+        // 3) 内容搜索：CancelToken 取消后立即中止不返回结果
+        let abortedTok = CancelToken()
+        abortedTok.cancel()
+        var abortedHits: [ContentSearchHit] = []
+        let abortedStats = ContentSearchEngine.search(root: V11, query: "FileButlerMagic", options: ContentSearchOptions(), token: abortedTok) { batch, _ in
+            abortedHits.append(contentsOf: batch)
+        }
+        check("文件内容搜索：取消令牌生效后立即停止扫描不返回结果",
+              abortedHits.isEmpty && abortedStats.scannedFiles == 0)
+
+        // 4) 最近访问文件夹快跳（⌘E）：30 条上限 + 合并置顶/收藏去重 + 拼音首字母直达
+        let prevRecents = app.recents
+        let rDirA = V11.appendingPathComponent("视频剪辑工程")
+        let rDirB = V11.appendingPathComponent("财务报销归档")
+        for d in [rDirA, rDirB] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        app.recents = []
+        app.visited(rDirA)
+        app.visited(rDirB)
+        let rfSnap = PaletteEngine.recentFoldersSnapshot(app)
+        let rfRanked = PaletteEngine.rankRecentFolders("spjj", folders: rfSnap, app: app)
+        check("最近访问文件夹快跳（⌘E）：聚合最近目录并支持中文拼音首字母直达",
+              rfSnap.contains(where: { samePath($0.url, rDirB) }) &&
+              rfRanked.first?.title == "视频剪辑工程",
+              "top=\(rfRanked.first?.title ?? "nil")")
+        app.recents = prevRecents
+
+        // 5) Git 状态一键过滤「只看当前目录已修改文件」与自动恢复
+        let fClean = srcDir.appendingPathComponent("Clean.swift")
+        let fMod = srcDir.appendingPathComponent("Dirty.swift")
+        try? "clean".write(to: fClean, atomically: true, encoding: .utf8)
+        try? "dirty".write(to: fMod, atomically: true, encoding: .utf8)
+        let filterTab = TabModel(path: srcDir, app: app, mode: .list)
+        filterTab.items = [makeItem(fClean), makeItem(fMod)]
+        filterTab.chrome.gitInfo = GitRepoInfo(
+            repoRoot: V11, resolvedRootPath: V11.resolvingSymlinksInPath().path,
+            branch: "main", detached: false, degraded: false, ahead: 0, behind: 0,
+            stagedCount: 0, modifiedCount: 1, untrackedCount: 0, conflictCount: 0,
+            fileStates: ["src/Dirty.swift": .modified], dirtyDirs: ["src"]
+        )
+        filterTab.gitModifiedOnly = true
+        let filteredNames = filterTab.display.map { $0.name }
+        filterTab.gitModifiedOnly = false
+        let restoredNames = Set(filterTab.display.map { $0.name })
+        check("Git 状态过滤：开启「仅看当前目录已修改文件」只保留变更项，关闭后恢复全部列表",
+              filteredNames == ["Dirty.swift"] && restoredNames == ["Clean.swift", "Dirty.swift"],
+              "filtered=\(filteredNames) restored=\(restoredNames.sorted())")
+
+        try? fm.removeItem(at: V11)
     }
 }

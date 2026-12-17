@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文件管家 · 比访达更顺手的 macOS 双栏文件管理器</title>
-<meta name="description" content="双栏、标签页、目录对比同步、轻量 Git 状态、富预览、置顶悬浮文件架、拼音与自然语言搜索。原生 Swift 零依赖、纯离线开源免费。v1.0.0。">
+<meta name="description" content="双栏、标签页、文件内容搜索、最近目录快跳、目录对比同步、轻量 Git 状态与变更过滤、富预览、置顶悬浮文件架。原生 Swift 零依赖、纯离线开源免费。v1.1.0。">
 <meta name="theme-color" content="#f6f6fa">
 <meta name="color-scheme" content="light">
 <meta property="og:title" content="文件管家 · 比访达更顺手的 macOS 双栏文件管理器">
-<meta property="og:description" content="双栏 + 目录对比同步 + 轻量 Git 状态 + 富预览 + 悬浮文件架 + 拼音搜索。原生 Swift 零依赖、纯离线开源免费。v1.0.0。">
+<meta property="og:description" content="双栏 + 文件内容搜索 + 最近目录快跳 + 轻量 Git 状态 + 富预览 + 悬浮文件架。原生 Swift 零依赖、纯离线开源免费。v1.1.0。">
 <meta property="og:image" content="icon.png">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -676,7 +676,7 @@ footer{position:relative;z-index:2;border-top:1px solid var(--line-2);padding:34
   <nav class="navlinks">
     <a href="#problem" data-i="nav_why">为什么</a>
     <a href="#core" data-i="nav_core">核心功能</a>
-    <a href="#v06" data-i="nav_new">1.0 新特性</a>
+    <a href="#v06" data-i="nav_new">1.1 新特性</a>
     <a href="#features" data-i="nav_fn">全部功能</a>
     <a href="#safe" data-i="nav_safe">安全性</a>
   </nav>
@@ -691,12 +691,12 @@ footer{position:relative;z-index:2;border-top:1px solid var(--line-2);padding:34
   <!-- ============ HERO ============ -->
   <section class="hero">
     <div class="hero-inner">
-      <div class="badge rise" style="--d:.05s"><span class="led"></span><span><b data-i="badge_b">v1.0.0 · 纯离线开源免费</b> · <span data-i="badge_a">下载约&nbsp;5&nbsp;MB</span></span></div>
+      <div class="badge rise" style="--d:.05s"><span class="led"></span><span><b data-i="badge_b">v1.1.0 · 纯离线开源免费</b> · <span data-i="badge_a">下载约&nbsp;5&nbsp;MB</span></span></div>
       <h1>
         <span class="line rise" style="--d:.12s" data-i="h1a">比访达更顺手，</span>
         <span class="line rise" style="--d:.2s"><span data-i="h1b">轻松管理</span> <span class="rot" id="rot"><span>文件</span></span></span>
       </h1>
-      <p class="sub rise" style="--d:.3s" data-i="sub">双栏、标签页、目录对比同步、轻量 Git 状态感知、代码/SQLite/归档富预览、悬浮文件架与拼音搜索。纯原生 Swift 零第三方依赖，外部改动即时刷新。</p>
+      <p class="sub rise" style="--d:.3s" data-i="sub">双栏、标签页、纯本地文件内容搜索（⇧⌘F）、最近目录快跳（⌘E）、轻量 Git 状态与变更过滤、代码/SQLite/归档富预览与悬浮文件架。原生 Swift 零依赖，外部改动即时刷新。</p>
       <div class="hero-cta rise" style="--d:.38s">
         <a class="btn btn-primary" href="https://github.com/yostyang/file-butler/releases/latest" data-i="cta1">
           免费下载
@@ -704,7 +704,7 @@ footer{position:relative;z-index:2;border-top:1px solid var(--line-2);padding:34
         </a>
         <a class="btn btn-ghost" href="#core" data-i="cta2">看看它能做什么</a>
       </div>
-      <div class="hero-meta rise" style="--d:.46s" data-i="meta">macOS 13 及以上 <i>·</i> Apple 芯片与 Intel 通用 <i>·</i> <span class="sz">零依赖纯离线</span> <i>·</i> v1.0.0</div>
+      <div class="hero-meta rise" style="--d:.46s" data-i="meta">macOS 13 及以上 <i>·</i> Apple 芯片与 Intel 通用 <i>·</i> <span class="sz">零依赖纯离线</span> <i>·</i> v1.1.0</div>
     </div>
 
     <div class="hero-visual rise" style="--d:.5s">
@@ -867,28 +867,28 @@ footer{position:relative;z-index:2;border-top:1px solid var(--line-2);padding:34
   <section id="v06">
     <div class="wrap">
       <div class="sec-head center rv">
-        <div class="eyebrow"><span class="dotp"></span><span data-i="nw_eb">1.0 新特性</span></div>
-        <h2 data-i="nw_h2">轻量 Git 状态、双栏同步、富预览与悬浮文件架</h2>
+        <div class="eyebrow"><span class="dotp"></span><span data-i="nw_eb">1.1 新特性</span></div>
+        <h2 data-i="nw_h2">文件内容搜索、⌘E 快跳、轻量 Git 与富预览</h2>
         <p class="lead" data-i="nw_p">专为重度文件整理、创作者与开发者打磨：零第三方依赖，兼顾极致顺手与访达级低功耗。</p>
       </div>
       <div class="newfeat">
         <div class="card rv" style="--d:.02s">
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8.5 6.5c4 0 5.5 2.5 7 4.5"/></svg></div>
-          <h3 data-i="nw4t">轻量 Git 状态 &amp; 双栏目录同步</h3>
-          <p data-i="nw4d">仅在检测到 .git 时异步低优先级触发（1.5s 防抖，超 500ms 自动降级直读 .git/HEAD），列表与状态栏直接显示分支与变更徽章且可一键开关；⌥⌘D 双栏目录对比同步支持毫秒级快比与 SHA-256 校验，旧版一律进废纸篓并可一步回滚。</p>
-          <div class="mini"><span>Git</span><span>⌥⌘D Sync</span><span>Undo</span></div>
+          <h3 data-i="nw4t">轻量 Git 状态过滤 &amp; 双栏目录同步</h3>
+          <p data-i="nw4d">仅在检测到 .git 时异步低优先级触发（1.5s 防抖，超 500ms 自动降级直读 .git/HEAD），状态栏支持一键过滤「只看当前目录已修改文件」；⌥⌘D 双栏目录对比同步支持毫秒级快比与 SHA-256 校验，旧版一律进废纸篓并可一步回滚。</p>
+          <div class="mini"><span>Git Filter</span><span>⌥⌘D Sync</span><span>Undo</span></div>
         </div>
         <div class="card rv" style="--d:.06s">
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M8 9l-2 3 2 3M16 9l2 3-2 3M13 8l-2 8"/></svg></div>
-          <h3 data-i="nw1t">原生富预览 &amp; 开发者直通</h3>
-          <p data-i="nw1d">零 WKWebView 内存开销：支持代码/JSON 语法高亮、Markdown 排版与编辑、CSV 表格、SQLite 只读表浏览、双文件行级 Diff 及 ZIP/TAR 单文件免解压提取；右键或 ⌘K 一键在终端或 Cursor / VS Code / Xcode 中打开。</p>
-          <div class="mini"><span>SQLite</span><span>Diff</span><span>ZIP/TAR</span></div>
+          <h3 data-i="nw1t">纯本地文件内容搜索 &amp; 原生富预览</h3>
+          <p data-i="nw1d">新增 ⇧⌘F 文件内容搜索：流式扫描文本文件、自动跳过二进制与 node_modules/.git，支持区分大小写、全词、扩展名过滤与行号高亮预览；零 WKWebView 支持代码高亮、Markdown、CSV、SQLite 只读浏览、双文件 Diff 与 ZIP/TAR 单文件提取。</p>
+          <div class="mini"><span>⇧⌘F Grep</span><span>SQLite</span><span>Diff</span></div>
         </div>
         <div class="card rv" style="--d:.1s">
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 9h.01M10.5 9H17M7 13h10"/></svg></div>
-          <h3 data-i="nw2t">⌘K 命令面板、拼音搜索 &amp; 批量重命名</h3>
-          <p data-i="nw2d">全拼/首字母直搜中文文件，离线自然语言筛选（如「上周的视频」「> 100MB 照片」），支持 ⇧⌘T 恢复关闭标签页、置顶文件夹与保存布局；批量重命名与批量图片转格式/缩放全部实时预览且可整批撤销。</p>
-          <div class="mini"><span>⌘K</span><span>Pinyin</span><span>⇧⌘T</span></div>
+          <h3 data-i="nw2t">⌘E 最近目录快跳、⌘K 面板 &amp; 拼音搜索</h3>
+          <p data-i="nw2d">⌘E 一键打开最近访问（30 条）、置顶与收藏文件夹，支持中文拼音首字母直达与 ⌘↩ 新标签 / ⌥↩ 另一栏打开；离线自然语言筛选、⇧⌘T 恢复关闭标签页、保存布局与批量重命名全部内置。</p>
+          <div class="mini"><span>⌘E Jump</span><span>⌘K</span><span>Pinyin</span></div>
         </div>
         <div class="card rv" style="--d:.14s">
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h7.5L13 8.5H20v9.5a2 2 0 01-2 2H6a2 2 0 01-2-2V6.5z"/><path d="M8 13h8M8 16h5"/></svg></div>
@@ -1144,7 +1144,7 @@ footer{position:relative;z-index:2;border-top:1px solid var(--line-2);padding:34
     <div class="wrap">
       <img class="appicon rv" src="icon.png" alt="文件管家">
       <h2 class="rv" style="--d:.05s" data-i="fi_h2">给文件一个<br>更好用的家</h2>
-      <p class="lead rv" style="--d:.1s" data-i="fi_p">免费、开源、纯离线，v1.0.0，下载约&nbsp;5&nbsp;MB。下载完就能用，不用注册，不用登录。</p>
+      <p class="lead rv" style="--d:.1s" data-i="fi_p">免费、开源、纯离线，v1.1.0，下载约&nbsp;5&nbsp;MB。下载完就能用，不用注册，不用登录。</p>
       <div class="hero-cta rv" style="--d:.15s">
         <a class="btn btn-primary" href="https://github.com/yostyang/file-butler/releases/latest" data-i="cta1">
           免费下载
@@ -1152,7 +1152,7 @@ footer{position:relative;z-index:2;border-top:1px solid var(--line-2);padding:34
         </a>
         <a class="btn btn-ghost" href="https://github.com/yostyang/file-butler" data-i="fi_gh">在 GitHub 上看源码</a>
       </div>
-      <div class="hero-meta rv" style="--d:.2s" data-i="meta">macOS 13 及以上 <i>·</i> Apple 芯片与 Intel 通用 <i>·</i> <span class="sz">零依赖纯离线</span> <i>·</i> v1.0.0</div>
+      <div class="hero-meta rv" style="--d:.2s" data-i="meta">macOS 13 及以上 <i>·</i> Apple 芯片与 Intel 通用 <i>·</i> <span class="sz">零依赖纯离线</span> <i>·</i> v1.1.0</div>
     </div>
   </section>
 
@@ -1165,7 +1165,7 @@ footer{position:relative;z-index:2;border-top:1px solid var(--line-2);padding:34
           <a href="https://github.com/yostyang/file-butler/releases" data-i="ft_rel">版本记录</a>
           <a href="https://yostyang.github.io/mac-optimizer/" data-i="ft_sib">Mac 一键优化</a>
         </nav>
-        <span data-i="ft_ver">v1.0.0</span>
+        <span data-i="ft_ver">v1.1.0</span>
         <span data-i="ft_made">vibe coded with ♥</span>
       </div>
     </div>
@@ -1183,13 +1183,13 @@ document.querySelectorAll("[data-i]").forEach(function(e){ ZH[e.dataset.i] = e.i
 
 var EN = {
   name:"File Butler",
-  nav_why:"Why", nav_core:"Core", nav_new:"New in 1.0", nav_fn:"Features", nav_safe:"Safety", nav_dl:"Download",
-  badge_b:"v1.0.0 · Offline · Open source", badge_a:"about&nbsp;5&nbsp;MB download",
+  nav_why:"Why", nav_core:"Core", nav_new:"New in 1.1", nav_fn:"Features", nav_safe:"Safety", nav_dl:"Download",
+  badge_b:"v1.1.0 · Offline · Open source", badge_a:"about&nbsp;5&nbsp;MB download",
   h1a:"Smoother than Finder.", h1b:"Take charge of your",
-  sub:"Dual panes, tabs, folder diff & sync, lightweight Git status, native rich preview, floating shelf, and Pinyin search. Pure Swift with zero third-party dependencies.",
+  sub:"Dual panes, tabs, offline file-content search (⇧⌘F), recent-folder quick jump (⌘E), lightweight Git status & filter, native rich preview, and floating shelf. Pure Swift with zero dependencies.",
   cta1:'Download for free<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>',
   cta2:"See what it does",
-  meta:"macOS 13+ <i>·</i> Apple silicon &amp; Intel <i>·</i> <span class=\"sz\">Zero dependencies · Offline</span> <i>·</i> v1.0.0",
+  meta:"macOS 13+ <i>·</i> Apple silicon &amp; Intel <i>·</i> <span class=\"sz\">Zero dependencies · Offline</span> <i>·</i> v1.1.0",
   scroll:"Scroll",
   chip_mem:"~80 MB memory", chip2:"1 item copied",
   win_title:"File Butler", tab1:"Projects", tab2:"Home",
@@ -1240,17 +1240,17 @@ var EN = {
   f7t:"Keyboard first", f7d:"⌘K opens the command palette, Tab switches panes, F5 copies, F6 moves, ⌘1–⌘4 change views, ⇧⌘P previews, ⌘F searches, ⌘Z undoes. Your hands never leave the keyboard.",
   f8t:"Plays well with Finder", f8d:"Drag between panes, or to and from Finder. Tags, file types and icons all come from the system, so nothing looks foreign. Same-disk drags move, cross-disk drags copy (hold ⌥ to copy), name clashes get Finder's own Keep Both / Stop / Replace prompt, and big copies show a progress window you can stop at any time.",
   f9t:"Native and light", f9d:"Written in Swift and compiled for Apple silicon and Intel alike. About 80 MB of memory.",
-  nw_eb:"New in 1.0",
-  nw_h2:"Lightweight Git status, folder sync, rich preview &amp; floating shelf",
+  nw_eb:"New in 1.1",
+  nw_h2:"File-content search, ⌘E quick jump, Git filter &amp; rich preview",
   nw_p:"Crafted for heavy file workflows, creators, and developers — zero third-party dependencies with Finder-class efficiency.",
-  nw1t:"Native rich preview &amp; editor handoff",
-  nw1d:"Zero WKWebView overhead: syntax highlighting for code/JSON, Markdown preview & edit, CSV tables, read-only SQLite browser, side-by-side line Diff, and single-file ZIP/TAR extraction. Open in Terminal, Cursor, VS Code, or Xcode in one click.",
-  nw2t:"⌘K palette, Pinyin search &amp; batch rename",
-  nw2d:"Search Chinese filenames by Pinyin or initials, parse offline natural-language filters, reopen closed tabs with ⇧⌘T, pin folders, save dual-pane layouts, and batch rename or convert images with full Undo.",
+  nw1t:"Offline file-content search &amp; rich preview",
+  nw1d:"New ⇧⌘F streaming content search skips binaries and node_modules/.git with case/whole-word/extension filters and highlighted line previews. Zero-WKWebView rich preview covers code, Markdown, CSV, SQLite, Diff, and ZIP/TAR extraction.",
+  nw2t:"⌘E recent-folder jump, ⌘K palette &amp; Pinyin",
+  nw2d:"Jump to any of your last 30 visited, pinned, or bookmarked folders via ⌘E with Pinyin fuzzy matching (⌘↩ new tab, ⌥↩ other pane). Includes offline natural-language filters, ⇧⌘T tab restore, saved layouts, and batch rename.",
   nw3t:"Floating shelf &amp; AI cache analyzer",
   nw3d:"Pop the cross-folder shelf out as a floating panel that stays visible across apps, zip collected files in one click, and spot SHA-256 duplicates plus HuggingFace / Ollama / DerivedData / node_modules caches in Space Analysis.",
-  nw4t:"Lightweight Git status &amp; folder sync",
-  nw4d:"Detects .git asynchronously with 1.5s debounce and a 500ms timeout fallback to .git/HEAD, showing branch and file badges on demand. Compare and sync both panes (⌥⌘D) with Trash-safe single-step rollback.",
+  nw4t:"Lightweight Git filter &amp; folder sync",
+  nw4d:"Detects .git asynchronously with 1.5s debounce and a 500ms fallback to .git/HEAD, plus a one-click Modified-Only filter in the status pill. Compare and sync both panes (⌥⌘D) with Trash-safe single-step rollback.",
   st_eb:"The details", st_h2:"Four things you only notice once you use them",
   st_p:"Everything below is how the app actually works — no concept art.",
   s1k:"Preview", s1t:"See what's inside without opening it",
@@ -1280,9 +1280,9 @@ var EN = {
   in3:"The app isn't notarized by Apple. The first time, right-click it in Applications and choose Open, or go to System Settings › Privacy & Security and click \"Open Anyway\". Or run this in Terminal:",
   copy:"Copy",
   fi_h2:"Give your files<br>a better home",
-  fi_p:"Free, open source, 100% offline, v1.0.0, about a&nbsp;5&nbsp;MB download. Download and run — no sign-up, no account.",
+  fi_p:"Free, open source, 100% offline, v1.1.0, about a&nbsp;5&nbsp;MB download. Download and run — no sign-up, no account.",
   fi_gh:"Read the source on GitHub",
-  ft_rel:"Releases", ft_sib:"Mac Optimizer", ft_ver:"v1.0.0", ft_made:"vibe coded with ♥"
+  ft_rel:"Releases", ft_sib:"Mac Optimizer", ft_ver:"v1.1.0", ft_made:"vibe coded with ♥"
 };
 var ROT = { zh:["文件","标签页","照片","下载","素材"], en:["files","tabs","photos","downloads","assets"] };
 var TITLE = {
