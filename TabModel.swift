@@ -22,6 +22,7 @@ final class TabModel: ObservableObject, Identifiable {
     @Published var matchMode: SearchMatch = .name { didSet { if matchMode != oldValue { refreshSearch(); chrome.set(\.matchMode, matchMode) } } }
     @Published var criteria: [SearchCriterion] = [] { didSet { if criteria != oldValue { criteriaChanged() } } }
     @Published var tagFilter: String? { didSet { chrome.set(\.tagFilter, tagFilter) } }
+    @Published var savedResult: SavedSearchResult? = nil
     @Published var gitModifiedOnly = false { didSet { if gitModifiedOnly != oldValue { chrome.set(\.gitModifiedOnly, gitModifiedOnly); recompute() } } }
     /// 工具栏只观察这个小对象：选中、列表内容变化时工具栏不重排（大目录 ⌘A、批量操作不卡）
     let chrome = TabChrome()
@@ -64,6 +65,7 @@ final class TabModel: ObservableObject, Identifiable {
     private var gitSettingObserver: NSObjectProtocol?
 
     var title: String {
+        if let sr = savedResult { return sr.name }
         if let t = tagFilter { return "标签：\(t)" }
         let p = viewMode == .column ? (columnChain.last ?? path) : path
         if let app = app, samePath(p, app.trashURL) { return "废纸篓" }
@@ -71,15 +73,15 @@ final class TabModel: ObservableObject, Identifiable {
     }
     /// 路径栏显示的目标（访达行为）：分栏视图里是最深的选中项；其他视图是当前文件夹 + 单个选中项。
     var pathTarget: URL {
-        if tagFilter == nil, selection.count == 1, let s = selection.first { return s }
+        if savedResult == nil, tagFilter == nil, selection.count == 1, let s = selection.first { return s }
         if viewMode == .column, let c = columnChain.last { return c }
         return path
     }
     /// 这些条件只能靠 Spotlight 完成（访达也一样）：搜内容、或加了「内容」条件行。
     /// 此时即使范围是「当前文件夹」，也用 Spotlight 在该文件夹内递归搜索（与访达的文件夹范围一致）。
     var needsSpotlight: Bool { tagFilter != nil || matchMode == .contents || criteria.contains { $0.field == .contents } }
-    var isGlobalSearch: Bool { tagFilter != nil || (searchActive && (searchScope != .folder || needsSpotlight)) }
-    var searchActive: Bool { tagFilter != nil || !searchText.isEmpty || !criteria.isEmpty }
+    var isGlobalSearch: Bool { savedResult != nil || tagFilter != nil || (searchActive && (searchScope != .folder || needsSpotlight)) }
+    var searchActive: Bool { savedResult != nil || tagFilter != nil || !searchText.isEmpty || !criteria.isEmpty }
     var selectedItems: [FileItem] {
         guard !selection.isEmpty else { return [] }
         fillIndexCache()
@@ -285,10 +287,19 @@ final class TabModel: ObservableObject, Identifiable {
     func setSearch(_ t: String) {
         guard t != searchText else { return }
         searchText = t
-        if !t.isEmpty { tagFilter = nil }
+        if !t.isEmpty { tagFilter = nil; savedResult = nil }
         refreshSearch()
     }
+    func showSavedResult(_ sr: SavedSearchResult) {
+        stopQuery()
+        searchText = ""; matchMode = .name; tagFilter = nil; criteria = []; selection = []
+        savedResult = sr
+        searching = false
+        searchResults = sr.existingURLs().map(makeItem)
+        recompute()
+    }
     func refreshSearch() {
+        if savedResult != nil { return }
         if !isGlobalSearch { stopQuery(); searchResults = []; searching = false; recompute(); return }
         searchToken += 1; let tok = searchToken
         searching = true; recompute()
@@ -302,14 +313,14 @@ final class TabModel: ObservableObject, Identifiable {
             self.startQuery()
         }
     }
-    func showTag(_ t: String) { searchText = ""; matchMode = .name; criteria = []; tagFilter = t; selection = []; refreshSearch() }
-    func clearSearch() { searchText = ""; matchMode = .name; tagFilter = nil; criteria = []; stopQuery(); searchResults = []; searching = false; recompute() }
+    func showTag(_ t: String) { savedResult = nil; searchText = ""; matchMode = .name; criteria = []; tagFilter = t; selection = []; refreshSearch() }
+    func clearSearch() { savedResult = nil; searchText = ""; matchMode = .name; tagFilter = nil; criteria = []; stopQuery(); searchResults = []; searching = false; recompute() }
     func criteriaChanged() { if isGlobalSearch { refreshSearch() } else { recompute() } }
     func addCriterion() { criteria.append(SearchCriterion()) }
     func removeCriterion(_ id: UUID) { criteria.removeAll { $0.id == id } }
     /// 侧栏「已存搜索」点开：把整套搜索状态搬到当前栏（访达智能文件夹行为）
     func applySaved(_ s: SavedSearch) {
-        matchMode = s.matchMode; criteria = s.criteria; searchScope = s.scope; tagFilter = nil; selection = []
+        savedResult = nil; matchMode = s.matchMode; criteria = s.criteria; searchScope = s.scope; tagFilter = nil; selection = []
         searchText = s.text; refreshSearch()
     }
     /// 快速路径 1：子文件夹递归枚举——直接扫文件系统，几十毫秒出第一批结果

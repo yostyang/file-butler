@@ -1,9 +1,9 @@
 # 文件管家（File Butler）接力开发交接文档
 
-> 最后更新：2026-12-17  
+> 最后更新：2026-12-18  
 > 仓库地址：https://github.com/yostyang/file-butler  
 > 本地工作目录：`/Users/yost/yostyang/yost-dev-soft/file-butler`（分支：`main`）  
-> 当前版本：`v1.2.0`（Homebrew Tap 落地、原生 SMB/WebDAV 网络卷连接管理 `⇧⌘K`、预览式本地智能整理规则 `⌥⌘O`）
+> 当前版本：`v1.3.0`（访达式文件夹空格预览含大小与数量、Raycast 风格居中搜索框与搜索结果保存）
 
 ---
 
@@ -25,16 +25,16 @@
 
 ---
 
-## 二、当前精确状态（`v1.2.0`）
+## 二、当前精确状态（`v1.3.0`）
 
 **无人值守自动化通道（`com.yost.filebutler.autorelease`）**：
 - 监听 `.release-queue/trigger.json`，自动在真实用户会话下执行 `./test.sh` / `./build.sh` / `./release.sh`，结果输出至 `.release-queue/status.json` 与 `.release-queue/last-result.log`。
 
-### `v1.2.0` 核心改动清单
-1. **Homebrew Tap 自动落地（`scripts/update-homebrew-tap.sh` + `release.sh`）**：发版完成并校验 `SHA256SUMS` 后自动同步 `packaging/homebrew/file-butler.rb` 与 `yostyang/homebrew-tap`（支持 `brew install --cask yostyang/tap/file-butler`）。
-2. **原生网络卷连接管理（`⇧⌘K` · `NetworkVolumes.swift`）**：基于 `NetFS` + `Security` 钥匙串实现 SMB / WebDAV 收藏、加密密码存储、一键挂载与侧边栏状态识别（零后台轮询）。
-3. **预览式本地智能整理规则（`⌥⌘O` · `SmartOrganize.swift`）**：4 套本地归档规则（下载清理、媒体素材归档、按类型、按修改年月），支持按天数/隐藏项筛选、逐项预览、冲突自动重命名、跳过子文件夹，整批归入单步 `UndoOp` 撤销栈。
-4. **新增 5 项 `v1.2.0` 自动化自测（`SelfTestV063.swift`）**：文件操作自测总计 196 项。
+### `v1.3.0` 核心改动清单
+1. **访达式文件夹空格预览（`FolderPeek.swift`）**：对齐 macOS 访达双栏横向预览面板，异步后台计算真实文件夹总大小与直接项目数（如 `6 MB，2 个项目`），支持 `FolderSizeCache` 缓存与切文件夹/关闭立即取消（零后台轮询）。
+2. **Raycast 风格居中搜索框与结果保存（`SearchModal.swift`）**：`⌘F` 或点击放大镜弹出上下左右居中的独立搜索浮层，支持当前目录/含子文件夹/整台 Mac、文件名/正文内容搜索、拼音与自然语言筛选、`↑↓`/`↩`/`⌘↩`/`⌥↩`/`⌘S`/`Esc` 快捷键。
+3. **搜索结果快照持久化与复用（`SavedSearchResult`）**：一键保存当前匹配文件列表为永久快照（`Settings.savedSearchResults`），同时支持存为动态搜索或导出 Markdown 清单；可在搜索框首页与侧边栏「已存搜索」直接回顾、在主文件列表打开、批量入文件架、重命名或删除。
+4. **新增 4 项 `v1.3.0` 自动化自测（`SelfTestV063.swift`）**：文件操作自测总计 200 项，界面测试 264 项，Golden 截图 19 张全通过。
 
 ---
 
@@ -59,7 +59,8 @@
 | [NetworkVolumes.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/NetworkVolumes.swift) | `⇧⌘K` 原生 SMB / WebDAV 网络卷管理（`NetFS` 挂载 + `Security` 钥匙串凭据 + 收藏持久化） |
 | [SmartOrganize.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/SmartOrganize.swift) | `⌥⌘O` 预览式本地智能整理引擎与弹窗（4 套规则 + 冲突自动重命名 + 整批单步 `UndoOp`） |
 | [BatchRename.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/BatchRename.swift) / [ImageTools.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/ImageTools.swift) | 两步安全批量重命名面板、图片批量转格式/缩放/翻转 |
-| [Search.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Search.swift) / [FastSearch.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/FastSearch.swift) / [ContentSearch.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/ContentSearch.swift) / [Palette.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Palette.swift) | `PinyinMatcher`、自然语言条件解析、多条件搜索、`searchfs(2)` 全盘极速搜、`⇧⌘F` 纯本地文件内容搜索、`⌘K` 命令面板与 `⌘E` 最近目录快跳 |
+| [FolderPeek.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/FolderPeek.swift) | 访达风格双栏横向文件夹空格快速预览（异步计算大小与数量、支持缓存与立即取消） |
+| [SearchModal.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/SearchModal.swift) / [Search.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Search.swift) / [FastSearch.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/FastSearch.swift) / [ContentSearch.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/ContentSearch.swift) / [Palette.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Palette.swift) | Raycast 风格居中搜索框与 `SavedSearchResult` 快照持久化、`PinyinMatcher`、自然语言条件解析、多条件搜索、`searchfs(2)` 全盘极速搜、`⇧⌘F` 纯本地文件内容搜索、`⌘K` 命令面板与 `⌘E` 最近目录快跳 |
 | [Menus.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Menus.swift) / [Controller.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Controller.swift) / [Settings.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Settings.swift) | 右键菜单统一描述（含废纸篓专属菜单）、键盘/QuickLook 控制器、`UserDefaults` 集中管理 |
 | `scripts/auto-runner.sh` / `scripts/update-homebrew-tap.sh` | 无人值守 `launchd` 测试/发版桥接器、Homebrew Tap 自动同步脚本 |
 | `SelfTest*.swift` / `UITest*.swift` | 文件操作自测（`--selftest`）、进程内真实 UI 与主线程 `< 50ms` 测试（`--uitest`）、Golden 像素比对（`--compare`） |

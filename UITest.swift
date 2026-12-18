@@ -50,6 +50,7 @@ enum TestEnv {
         ud.removeObject(forKey: "pinnedFolders")
         ud.removeObject(forKey: "savedLayouts")
         ud.removeObject(forKey: "savedSearches")
+        ud.removeObject(forKey: "savedSearchResults")
         for k in ud.dictionaryRepresentation().keys where k.hasPrefix("listColW_") || k.hasPrefix("groupKey") { ud.removeObject(forKey: k) }
         // 列宽等界面记忆用默认值，保证截图稳定（测试结束会还原）
         for k in ud.dictionaryRepresentation().keys where k.hasPrefix("NSTableView") || k.hasPrefix("NSSplitView") || k.hasPrefix("NSWindow Frame") { ud.removeObject(forKey: k) }

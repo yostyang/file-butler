@@ -107,6 +107,7 @@ final class AppState: ObservableObject {
     @Published var recents: [URL] = []
     @Published var recentSearches: [String] = Settings.recentSearches
     @Published var savedSearches: [SavedSearch] = []
+    @Published var savedSearchResults: [SavedSearchResult] = []
     @Published var volumes: [VolumeInfo] = []
     @Published var customTags: [String] = Settings.customTags
     @Published var alert: AlertInfo?
@@ -139,6 +140,7 @@ final class AppState: ObservableObject {
     var batchRename: BatchRenameModel? = nil { didSet { if batchRename !== oldValue { showBatchRenamePanel() } } }
     private var renamePanel: BatchRenamePanel?
     let palette = PaletteModel()
+    let searchModal = SearchModalModel()
     let shelf = ShelfModel()
     /// 最近一次批量重命名的结果（测试用）
     var lastBatchRename: [(URL, URL)] = []
@@ -193,6 +195,7 @@ final class AppState: ObservableObject {
         bookmarks = Settings.bookmarks
         recents = Settings.recents
         savedSearches = Settings.savedSearches
+        savedSearchResults = Settings.savedSearchResults
         networkServers = Settings.networkServers
         var ps: [PaneModel] = []
         for i in 0..<2 {
@@ -241,6 +244,7 @@ final class AppState: ObservableObject {
             DARegisterDiskDescriptionChangedCallback(session, nil, nil, descCb, ctx)
         }
         palette.app = self
+        searchModal.app = self
     }
 
     var activeTab: TabModel { panes[active].tab }
@@ -539,6 +543,59 @@ final class AppState: ObservableObject {
     }
     private func persistSearches() { Settings.savedSearches = savedSearches }
     func runSaved(_ s: SavedSearch) { activeTab.applySaved(s); focusActiveTable() }
+
+    // MARK: v1.3.0 居中搜索框与搜索结果保存
+    func triggerSearch() {
+        #if FB_TESTING
+        if TestEnv.active { searchFocus += 1; return }
+        #endif
+        searchModal.toggle()
+    }
+    @discardableResult func saveSearchResult(name: String, query: String, scope: SearchScope, matchMode: SearchMatch, rootPath: String, urls: [URL]) -> SavedSearchResult {
+        let cleanName = name.trimmingCharacters(in: .whitespaces)
+        let paths = Array(urls.prefix(500).map { $0.standardizedFileURL.path })
+        let item = SavedSearchResult(
+            name: cleanName.isEmpty ? (query.isEmpty ? "搜索结果（\(paths.count) 项）" : query) : cleanName,
+            query: query,
+            scope: scope,
+            matchMode: matchMode,
+            rootPath: rootPath,
+            savedAt: Date(),
+            paths: paths
+        )
+        savedSearchResults.removeAll { $0.name == item.name }
+        savedSearchResults.insert(item, at: 0)
+        if savedSearchResults.count > 50 { savedSearchResults.removeLast(savedSearchResults.count - 50) }
+        Settings.savedSearchResults = savedSearchResults
+        if !query.isEmpty { recordSearch(query) }
+        return item
+    }
+    func removeSavedSearchResult(_ s: SavedSearchResult) {
+        savedSearchResults.removeAll { $0.id == s.id }
+        Settings.savedSearchResults = savedSearchResults
+    }
+    func renameSavedSearchResult(_ s: SavedSearchResult, to name: String) {
+        let t = name.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, let i = savedSearchResults.firstIndex(where: { $0.id == s.id }) else { return }
+        savedSearchResults[i].name = t
+        Settings.savedSearchResults = savedSearchResults
+    }
+    func openSavedSearchResult(_ s: SavedSearchResult) {
+        activeTab.showSavedResult(s)
+        focusActiveTable()
+    }
+    func exportSavedSearchResult(_ s: SavedSearchResult) {
+        let panel = NSSavePanel()
+        panel.title = "导出搜索结果清单"
+        panel.nameFieldStringValue = "\(s.name).md"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let dst = panel.url else { return }
+        do {
+            try s.exportMarkdown().write(to: dst, atomically: true, encoding: .utf8)
+        } catch {
+            showError("无法导出搜索结果", error.localizedDescription)
+        }
+    }
     /// U 盘 / 移动固态挂载时，先在 /Volumes 下创建挂载点目录，几百毫秒至数秒后（如 ExFAT fsck）文件系统才完成挂载；
     /// 立即刷新一次，并在 0.35s、1.0s、2.5s 各补刷一次（带代数合并，空闲时零轮询）。
     func scheduleVolumeRefresh() {

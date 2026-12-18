@@ -894,5 +894,88 @@ extension SelfTest {
               "moved=\(execOrg.movedCount) movedOK=\(movedOK) undoneOK=\(orgUndoneOK) errs=\(execOrg.errors)")
 
         try? fm.removeItem(at: V12)
+
+        // ===== v1.3.0 自测：文件夹空格预览计算真实大小与项目数 + Raycast 居中搜索框与搜索结果保存 =====
+        let V13 = root.appendingPathComponent("v13")
+        try? fm.removeItem(at: V13)
+        let peekDir = V13.appendingPathComponent("PeekFolder")
+        let peekSub = peekDir.appendingPathComponent("sub")
+        try? fm.createDirectory(at: peekSub, withIntermediateDirectories: true)
+        let pFileA = peekDir.appendingPathComponent("alpha_report.txt")
+        let pFileB = peekSub.appendingPathComponent("nested_budget.md")
+        try? Data(repeating: 0x41, count: 16_384).write(to: pFileA)
+        try? "FileButlerV13Magic预算报告".write(to: pFileB, atomically: true, encoding: .utf8)
+
+        // 1) FolderPeek 真实大小计算 + CancelToken 立即中止
+        let peekCalc = FolderPeek.calculateSize(peekDir, modified: nil, token: CancelToken())
+        let peekCancelTok = CancelToken(); peekCancelTok.cancel()
+        let peekAborted = FolderPeek.calculateSize(peekDir, modified: nil, token: peekCancelTok)
+        check("文件夹空格预览：递归计算文件夹真实占用大小并支持 CancelToken 立即取消",
+              !peekCalc.cancelled && peekCalc.bytes >= 16_384 &&
+              FolderPeek.formatFolderBytes(0, capped: false) == "0 字节" &&
+              FolderPeek.formatFolderBytes(peekCalc.bytes, capped: false).contains("KB") &&
+              peekAborted.cancelled,
+              "bytes=\(peekCalc.bytes) fmt=\(FolderPeek.formatFolderBytes(peekCalc.bytes, capped: false))")
+
+        // 2) Raycast 居中搜索框：文件名递归搜索、保存结果快照、持久化、在主列表打开与 Markdown 导出
+        let prevSavedResults = app.savedSearchResults
+        app.savedSearchResults = []; Settings.savedSearchResults = []
+        app.active = 0
+        app.activeTab.navigate(V13)
+        _ = waitUntil(1.5, { app.activeTab.items.contains(where: { $0.name == "PeekFolder" }) })
+
+        let sm = app.searchModal
+        sm.open()
+        sm.setScope(.subfolders)
+        sm.setMatchMode(.name)
+        sm.setQuery("nested")
+        let foundNested = waitUntil(2.0, { sm.results.contains(where: { $0.name == "nested_budget.md" }) }) != nil
+        let savedSnap = sm.commitSaveSnapshot(customName: "v13预算结果")
+        let persistedOK = savedSnap != nil &&
+            app.savedSearchResults.contains(where: { $0.name == "v13预算结果" && $0.count == 1 }) &&
+            Settings.savedSearchResults.contains(where: { $0.name == "v13预算结果" })
+        let mdExport = savedSnap?.exportMarkdown() ?? ""
+        check("居中搜索框与结果保存：子文件夹搜索命中、保存结果快照持久化并生成 Markdown 清单",
+              foundNested && persistedOK && mdExport.contains("# 搜索结果：v13预算结果") && mdExport.contains("nested_budget.md"),
+              "found=\(foundNested) saved=\(savedSnap?.count ?? 0)")
+
+        // 3) 在居中搜索框内回顾已存结果 + 在主列表 Tab 中打开已存结果快照 + 重命名与删除
+        var modalRecallOK = false
+        var tabRecallOK = false
+        if let sr = savedSnap {
+            sm.openSavedInsideModal(sr)
+            modalRecallOK = sm.viewingSaved?.id == sr.id && sm.results.map { $0.name } == ["nested_budget.md"]
+            sm.close(refocus: false)
+            app.openSavedSearchResult(sr)
+            tabRecallOK = app.activeTab.savedResult?.id == sr.id &&
+                app.activeTab.display.map { $0.name } == ["nested_budget.md"] &&
+                app.activeTab.title == "v13预算结果"
+            app.activeTab.clearSearch()
+            app.renameSavedSearchResult(sr, to: "预算清单重命名")
+            let renamedOK = app.savedSearchResults.first(where: { $0.id == sr.id })?.name == "预算清单重命名"
+            app.removeSavedSearchResult(sr)
+            let removedOK = !app.savedSearchResults.contains(where: { $0.id == sr.id })
+            check("已存搜索结果复用与管理：支持搜索框内回顾、主列表打开、重命名与删除",
+                  modalRecallOK && tabRecallOK && renamedOK && removedOK,
+                  "modal=\(modalRecallOK) tab=\(tabRecallOK) rename=\(renamedOK) remove=\(removedOK)")
+        } else {
+            check("已存搜索结果复用与管理：支持搜索框内回顾、主列表打开、重命名与删除", false, "savedSnap 为空")
+        }
+
+        // 4) 居中搜索框：内容模式流式检索命中文本内容
+        sm.open()
+        sm.setScope(.subfolders)
+        sm.setMatchMode(.contents)
+        sm.setQuery("FileButlerV13Magic")
+        let contentFound = waitUntil(2.0, { sm.results.contains(where: { $0.name == "nested_budget.md" }) }) != nil
+        let hasSnippet = sm.contentSnippets[pFileB.standardizedFileURL.path]?.contains("FileButlerV13Magic") == true
+        sm.close(refocus: false)
+        check("居中搜索框：切换「内容」模式可流式搜索正文并附带命中行预览",
+              contentFound && hasSnippet,
+              "found=\(contentFound) snip=\(sm.contentSnippets[pFileB.standardizedFileURL.path] ?? "nil")")
+
+        app.savedSearchResults = prevSavedResults
+        Settings.savedSearchResults = prevSavedResults
+        try? fm.removeItem(at: V13)
     }
 }

@@ -53,6 +53,7 @@ let package = Package(
                 "Progress.swift",
                 "RichPreview.swift",
                 "Search.swift",
+                "SearchModal.swift",
                 "SelfTest.swift",
                 "SelfTestV06.swift",
                 "SelfTestV063.swift",

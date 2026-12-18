@@ -28,6 +28,7 @@ struct ContentView: View {
             .toolbar { toolbar }
         }
         .overlay { PaletteOverlay(p: app.palette) }
+        .overlay { SearchModalOverlay(m: app.searchModal) }
         .navigationTitle(app.activeTab.title)
         .sheet(isPresented: $app.showFDA) { FDASheet() }
         .sheet(isPresented: $app.showViewOptions) { ViewOptionsSheet().environmentObject(app) }
@@ -225,8 +226,8 @@ struct SearchBox: View {
             // 折叠态和其他工具栏图标同号，展开后退为框内小图标
             Image(systemName: "magnifyingglass").font(.system(size: collapsed ? 15 : 12)).foregroundStyle(.secondary)
                 .contentShape(Rectangle())
-                // 折叠：点按展开；展开：点按呼出搜索建议（含最近搜索），替代访达放大镜菜单
-                .onTapGesture { expand() }
+                // 折叠：打开 Raycast 风格居中搜索框（自动化测试模式下保持工具栏展开）
+                .onTapGesture { handleSearchTrigger() }
             if !collapsed {
                 // 选了「内容包含」后显示访达式 token，点 × 回到名称匹配
                 // （工具栏条件分支里的 Button/Menu action 接不上线，一律用手势）
@@ -257,7 +258,7 @@ struct SearchBox: View {
         .padding(.trailing, collapsed ? 0 : 4)
         .background(SearchToolbarAnchor(app: app, collapsed: collapsed))
         .contentShape(Rectangle())
-        .onTapGesture { if collapsed { expand() } }
+        .onTapGesture { if collapsed { handleSearchTrigger() } }
         .animation(.snappy(duration: 0.2), value: collapsed)
         .help("搜索 ⌘F")
         // 状态同步必须挂在始终存在的外层：折叠时输入框不在视图树里，挂它上面的 onChange 永远收不到事件
@@ -266,6 +267,12 @@ struct SearchBox: View {
         .onChange(of: focused) { if !$0 { SearchSuggestions.shared.hide() } else { updateSuggestions() } }
         .onChange(of: chrome.searchText) { if $0 != text { text = $0 } }
         .onChange(of: app.searchFocus) { _ in expand() }
+    }
+    func handleSearchTrigger() {
+        #if FB_TESTING
+        if TestEnv.active { expand(); return }
+        #endif
+        if collapsed { app.searchModal.toggle() } else { expand() }
     }
     /// 展开搜索框并聚焦（点放大镜按钮、⌘F、有搜索词时）
     func expand() {
@@ -445,8 +452,27 @@ struct SidebarView: View {
                         .help("用 Spotlight 查找带「\(t)」标签的文件")
                     }
                 }
-                if !app.savedSearches.isEmpty {
+                if !app.savedSearches.isEmpty || !app.savedSearchResults.isEmpty {
                     Section("已存搜索") {
+                        ForEach(app.savedSearchResults) { sr in
+                            Button { app.openSavedSearchResult(sr) } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "bookmark.square.fill").foregroundStyle(accentA)
+                                    Text(sr.name).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Text("\(sr.count)").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                                }.padding(.leading, 3).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            .help("已存搜索结果快照 · \(sr.count) 项 · \(sr.scope.title)")
+                            .contextMenu {
+                                Button("在列表中打开") { app.openSavedSearchResult(sr) }
+                                Button("在搜索框中查看") { app.searchModal.open(savedResult: sr) }
+                                Button("导出为 Markdown 清单…") { app.exportSavedSearchResult(sr) }
+                                Divider()
+                                Button("重新命名…") { if let n = promptText(title: "重新命名已存结果", message: "", initial: sr.name), !n.isEmpty { app.renameSavedSearchResult(sr, to: n) } }
+                                Button("移除") { app.removeSavedSearchResult(sr) }
+                            }
+                        }
                         ForEach(app.savedSearches) { s in
                             Button { app.runSaved(s) } label: {
                                 HStack(spacing: 8) {
@@ -839,25 +865,43 @@ struct SearchScopeBar: View {
     @ObservedObject var tab: TabModel
     var body: some View {
         HStack(spacing: 8) {
-            if let t = tagFilter {
-                Image(systemName: "tag.fill").foregroundStyle(tagColor(t).map { Color(nsColor: $0) } ?? accentA)
-                Text("标签「\(t)」（整台 Mac）").font(.system(size: 12, weight: .medium))
+            if let sr = tab.savedResult {
+                Image(systemName: "bookmark.square.fill").foregroundStyle(accentA)
+                Text("已存结果「\(sr.name)」").font(.system(size: 12, weight: .medium)).lineLimit(1)
+                Text("\(tab.display.count) 项").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("在搜索框查看") { app.searchModal.open(savedResult: sr) }.buttonStyle(.borderless).font(.caption)
+                Button("导出清单…") { app.exportSavedSearchResult(sr) }.buttonStyle(.borderless).font(.caption)
+                Button("退出") { tab.clearSearch() }.buttonStyle(.borderless).font(.caption)
             } else {
-                Text("搜索：").font(.system(size: 12)).foregroundStyle(.secondary)
-                // 与访达一致：文件夹范围直接显示当前文件夹的名字
-                Picker("", selection: $tab.searchScope) { ForEach(SearchScope.allCases, id: \.self) { Text($0 == .folder ? cachedDisplayName(tab.path.path) : $0.title).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+                if let t = tagFilter {
+                    Image(systemName: "tag.fill").foregroundStyle(tagColor(t).map { Color(nsColor: $0) } ?? accentA)
+                    Text("标签「\(t)」（整台 Mac）").font(.system(size: 12, weight: .medium))
+                } else {
+                    Text("搜索：").font(.system(size: 12)).foregroundStyle(.secondary)
+                    // 与访达一致：文件夹范围直接显示当前文件夹的名字
+                    Picker("", selection: $tab.searchScope) { ForEach(SearchScope.allCases, id: \.self) { Text($0 == .folder ? cachedDisplayName(tab.path.path) : $0.title).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+                }
+                if tab.searching { ProgressView().controlSize(.small) }
+                Text("\(tab.display.count) 个结果" + (tab.isGlobalSearch && tab.display.count >= 2000 ? "（只显示前 2000 个）" : "")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { tab.addCriterion() } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("添加搜索条件")
+                if !tab.display.isEmpty {
+                    Button("保存结果") {
+                        let def = tab.searchText.isEmpty ? "搜索结果（\(tab.display.count) 项）" : "\(tab.searchText)（\(tab.display.count) 项）"
+                        if let n = promptText(title: "保存搜索结果", message: "把当前结果列表保存为快照，随时可从侧边栏或搜索框重新打开。", initial: def) {
+                            _ = app.saveSearchResult(name: n, query: tab.searchText, scope: tab.searchScope, matchMode: tab.matchMode, rootPath: tab.path.path, urls: tab.display.map { $0.url })
+                        }
+                    }.buttonStyle(.borderless).font(.caption).help("把当前搜索结果列表保存为快照")
+                }
+                if tab.searching || tab.searchActive {
+                    Button("存储") {
+                        if let n = promptText(title: "存储搜索", message: "把这个搜索保存到侧栏，以后点一下就重新执行。", initial: tab.searchText) { app.saveCurrentSearch(name: n, tab: tab) }
+                    }.buttonStyle(.borderless).font(.caption).help("把当前搜索存为已存搜索")
+                }
+                Button("清除") { tab.clearSearch() }.buttonStyle(.borderless).font(.caption)
             }
-            if tab.searching { ProgressView().controlSize(.small) }
-            Text("\(tab.display.count) 个结果" + (tab.isGlobalSearch && tab.display.count >= 2000 ? "（只显示前 2000 个）" : "")).font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button { tab.addCriterion() } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("添加搜索条件")
-            if tab.searching || tab.searchActive {
-                Button("存储") {
-                    if let n = promptText(title: "存储搜索", message: "把这个搜索保存到侧栏，以后点一下就重新执行。", initial: tab.searchText) { app.saveCurrentSearch(name: n, tab: tab) }
-                }.buttonStyle(.borderless).font(.caption).help("把当前搜索存为已存搜索")
-            }
-            Button("清除") { tab.clearSearch() }.buttonStyle(.borderless).font(.caption)
         }.padding(.horizontal, 10).frame(height: 30).background(accentA.opacity(0.06))
     }
     var tagFilter: String? { tab.tagFilter }

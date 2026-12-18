@@ -19,6 +19,7 @@ enum Settings {
         static let recentSearches = "recentSearches"
         static let customTags = "customTags"
         static let savedSearches = "savedSearches"
+        static let savedSearchResults = "savedSearchResults"
         static let pinnedFolders = "pinnedFolders"
         static let savedLayouts = "savedLayouts"
         static let listColumns = "listColumns"
@@ -90,6 +91,13 @@ enum Settings {
             return (try? JSONDecoder().decode([SavedSearch].self, from: d)) ?? []
         }
         set { ud.set(try? JSONEncoder().encode(newValue), forKey: Key.savedSearches) }
+    }
+    static var savedSearchResults: [SavedSearchResult] {
+        get {
+            guard let d = ud.data(forKey: Key.savedSearchResults) else { return [] }
+            return (try? JSONDecoder().decode([SavedSearchResult].self, from: d)) ?? []
+        }
+        set { ud.set(try? JSONEncoder().encode(newValue), forKey: Key.savedSearchResults) }
     }
     static var pinnedFolders: [PinnedFolder] {
         get {

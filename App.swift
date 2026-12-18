@@ -114,7 +114,7 @@ struct FileButlerApp: App {
                     Button("\(m.title)显示方式") { app.setViewMode(m) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
                 }
                 Divider()
-                Button("搜索") { app.searchFocus += 1 }.keyboardShortcut("f")
+                Button("搜索") { app.triggerSearch() }.keyboardShortcut("f")
                 Button("在当前文件夹搜索文件内容…") { app.openContentSearch() }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Button(app.showPreview ? "隐藏预览" : "显示预览") { app.showPreview.toggle() }.keyboardShortcut("p", modifiers: [.command, .shift])
                 Button(app.showPathBar ? "隐藏路径栏" : "显示路径栏") { app.showPathBar.toggle() }.keyboardShortcut("p", modifiers: [.command, .option])

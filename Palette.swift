@@ -110,7 +110,7 @@ enum PaletteEngine {
             add("文件架：打包 \(n) 项为 ZIP 到当前文件夹", "shelf zip 文件架 压缩 打包", "doc.zipper") { app.shelfZip() }
             add("清空文件架（不改动文件）", "shelf clear 文件架 清空", "xmark.bin") { app.shelf.clear() }
         }
-        add("搜索当前文件夹", "find search 搜索", "magnifyingglass", "⌘F") { app.searchFocus += 1 }
+        add("搜索当前文件夹", "find search 搜索", "magnifyingglass", "⌘F") { app.triggerSearch() }
         add("在当前文件夹搜索文件内容…", "grep content text search 内容 全文 正文 搜索", "doc.text.magnifyingglass", "⇧⌘F") { app.openContentSearch() }
         add("智能整理当前文件夹…", "smart organize tidy sort downloads media 智能 整理 归档 下载 素材", "wand.and.stars", "⌥⌘O") { app.openSmartOrganize() }
         add("连接服务器 / 网络卷…", "smb webdav nas network server mount 网络 卷 连接 服务器", "externaldrive.connected.to.line.below", "⇧⌘K") { app.showNetworkVolumes = true }
