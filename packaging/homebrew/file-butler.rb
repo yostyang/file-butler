@@ -1,6 +1,6 @@
 cask "file-butler" do
-  version "1.0.0"
-  sha256 :no_check # 发布后请替换为 GitHub Release 中 SHA256SUMS 里的真实值
+  version "1.2.0"
+  sha256 "4d6cb40ba0e01b910b93a27ebe12de8a6671aa379729c110f26ed341522b46a2"
 
   repo = "https://github.com/yostyang/file-butler"
   url "#{repo}/releases/download/v#{version}/File-Butler-#{version}.dmg"
