@@ -61,6 +61,7 @@ struct FileButlerApp: App {
                 Button("拷贝到另一栏") { app.copyToOther(move: false) }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(UInt32(NSF5FunctionKey))!)), modifiers: [])
                 Button("移动到另一栏") { app.copyToOther(move: true) }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(UInt32(NSF6FunctionKey))!)), modifiers: [])
                 Button("双栏目录对比与同步…") { app.openDirSync() }.keyboardShortcut("d", modifiers: [.command, .option])
+                Button("智能整理当前文件夹…") { app.openSmartOrganize() }.keyboardShortcut("o", modifiers: [.command, .option])
                 Divider()
                 Button("空间分析") { app.sizeReq = SizeReq(url: app.activeTab.path) }.keyboardShortcut("s", modifiers: [.command, .option])
                 Button("在终端中打开") { app.openInTerminal(app.activeTab.path) }
@@ -80,6 +81,7 @@ struct FileButlerApp: App {
             CommandMenu("前往") {
                 Button("命令面板…") { app.togglePalette() }.keyboardShortcut("k")
                 Button("最近访问文件夹快跳…") { app.toggleRecentFolders() }.keyboardShortcut("e")
+                Button("连接服务器 / 网络卷…") { app.showNetworkVolumes = true }.keyboardShortcut("k", modifiers: [.command, .shift])
                 Divider()
                 Button("后退") { app.activeTab.goBack() }.keyboardShortcut("[")
                 Button("前进") { app.activeTab.goForward() }.keyboardShortcut("]")

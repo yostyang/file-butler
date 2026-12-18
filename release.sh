@@ -53,3 +53,6 @@ $SUMMARY"
 H2=$(curl -sL "https://github.com/yostyang/file-butler/releases/download/v$V/File-Butler-$V.dmg" | shasum -a 256 | cut -d' ' -f1)
 rm -f "/tmp/File-Butler-$V.dmg" "/tmp/SHA256SUMS"
 [ "$H1" = "$H2" ] && echo "✅ 发布完成，下载校验一致 ${H1}（已附带 SHA256SUMS）" || { echo "下载校验不一致"; exit 1; }
+if [ -x "./scripts/update-homebrew-tap.sh" ]; then
+  ./scripts/update-homebrew-tap.sh "$V" "$H1" || echo "⚠️ Homebrew Tap 自动同步失败，可稍后手动执行 ./scripts/update-homebrew-tap.sh $V $H1"
+fi

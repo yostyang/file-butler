@@ -27,6 +27,7 @@ let package = Package(
                 "icon.swift",
                 "packaging",
                 "release.sh",
+                "scripts",
                 "test.sh",
             ],
             sources: [
@@ -47,6 +48,7 @@ let package = Package(
                 "Media.swift",
                 "Menus.swift",
                 "Model.swift",
+                "NetworkVolumes.swift",
                 "Palette.swift",
                 "Progress.swift",
                 "RichPreview.swift",
@@ -57,6 +59,7 @@ let package = Package(
                 "Settings.swift",
                 "Shelf.swift",
                 "SizeAnalysis.swift",
+                "SmartOrganize.swift",
                 "TabModel.swift",
                 "Transfer.swift",
                 "UITest.swift",

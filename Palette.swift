@@ -112,6 +112,11 @@ enum PaletteEngine {
         }
         add("搜索当前文件夹", "find search 搜索", "magnifyingglass", "⌘F") { app.searchFocus += 1 }
         add("在当前文件夹搜索文件内容…", "grep content text search 内容 全文 正文 搜索", "doc.text.magnifyingglass", "⇧⌘F") { app.openContentSearch() }
+        add("智能整理当前文件夹…", "smart organize tidy sort downloads media 智能 整理 归档 下载 素材", "wand.and.stars", "⌥⌘O") { app.openSmartOrganize() }
+        add("连接服务器 / 网络卷…", "smb webdav nas network server mount 网络 卷 连接 服务器", "externaldrive.connected.to.line.below", "⇧⌘K") { app.showNetworkVolumes = true }
+        for srv in app.networkServers {
+            add("挂载网络卷：\(srv.displayName)", "smb webdav nas mount \(srv.host) \(srv.sharePath)", "network") { app.mountNetworkServer(srv) }
+        }
         add("最近访问文件夹快跳…", "recent folders jump 最近 访问 快跳 历史", "clock.arrow.circlepath", "⌘E") { app.toggleRecentFolders() }
         add("空间分析", "disk usage size 空间", "chart.pie", "⌥⌘S") { app.sizeReq = SizeReq(url: tab.path) }
         add(app.isPinned(tab.path) ? "取消置顶当前文件夹" : "置顶当前文件夹", "pin 置顶 固定", app.isPinned(tab.path) ? "pin.slash" : "pin") { app.togglePin() }

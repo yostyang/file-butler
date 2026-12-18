@@ -810,5 +810,89 @@ extension SelfTest {
               "filtered=\(filteredNames) restored=\(restoredNames.sorted())")
 
         try? fm.removeItem(at: V11)
+
+        // ===== v1.2.0 自测：原生网络卷连接管理（SMB / WebDAV）+ 预览式本地智能整理规则（全可撤销） =====
+        let V12 = root.appendingPathComponent("v12")
+        try? fm.removeItem(at: V12)
+        try? fm.createDirectory(at: V12, withIntermediateDirectories: true)
+
+        // 1) 网络卷 URL 构造：SMB / WebDAV HTTPS / 自定义端口 / 剥离重复协议头
+        let smbSrv = NetworkServer(name: "家里 NAS", proto: .smb, host: "smb://192.168.1.8", port: nil, sharePath: "media/raw", username: "yost", savePassword: false)
+        let davSrv = NetworkServer(name: "本地 WebDAV", proto: .webdavHTTPS, host: "webdav.local", port: 8443, sharePath: "/dav/docs", username: "tester", savePassword: false)
+        check("网络卷管理：SMB 与 WebDAV URL 构造及重复协议头清理",
+              smbSrv.buildURL(includeUsername: true)?.absoluteString == "smb://yost@192.168.1.8/media/raw" &&
+              smbSrv.displayAddress == "smb://192.168.1.8/media/raw" &&
+              davSrv.buildURL(includeUsername: false)?.absoluteString == "https://webdav.local:8443/dav/docs",
+              "smb=\(smbSrv.displayAddress) dav=\(davSrv.displayAddress)")
+
+        // 2) 网络服务器收藏持久化与已挂载卷匹配
+        let prevServers = app.networkServers
+        let mockSrv = NetworkServer(name: "测试共享", proto: .smb, host: "nas.local", port: nil, sharePath: "Clips", username: "", savePassword: false, lastMountPath: "/Volumes/Clips")
+        app.saveNetworkServer(mockSrv, password: nil)
+        let mockVol = VolumeInfo(url: URL(fileURLWithPath: "/Volumes/Clips"), name: "Clips", free: 100 << 30, total: 500 << 30, isExternal: true, isEjectable: true)
+        let matched = app.networkServers.first(where: { $0.id == mockSrv.id })?.matchedVolume(in: [mockVol])
+        app.removeNetworkServer(mockSrv)
+        check("网络卷管理：服务器收藏增删持久化与已挂载卷路径匹配",
+              matched?.name == "Clips" && !app.networkServers.contains(where: { $0.id == mockSrv.id }))
+        app.networkServers = prevServers
+        Settings.networkServers = prevServers
+
+        // 3) 智能整理预览：下载整理 + 相机素材分类 + 跳过已有子文件夹 + 同名冲突自动避重
+        let orgDir = V12.appendingPathComponent("DownloadsMock")
+        let existingSub = orgDir.appendingPathComponent("已有项目")
+        let preImgDir = orgDir.appendingPathComponent("图片与截图")
+        try? fm.createDirectory(at: existingSub, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: preImgDir, withIntermediateDirectories: true)
+        let oDmg = orgDir.appendingPathComponent("App.dmg")
+        let oZip = orgDir.appendingPathComponent("archive.zip")
+        let oPdf = orgDir.appendingPathComponent("合同.pdf")
+        let oPng = orgDir.appendingPathComponent("shot.png")
+        let oConflict = preImgDir.appendingPathComponent("shot.png")
+        let oLrf = orgDir.appendingPathComponent("DJI_0001.LRF")
+        for u in [oDmg, oZip, oPdf, oPng, oConflict, oLrf] {
+            try? "payload-\(u.lastPathComponent)".write(to: u, atomically: true, encoding: .utf8)
+        }
+        let dlPlan = SmartOrganizeEngine.plan(in: orgDir, options: OrganizeOptions(rule: .downloadsCleanup))
+        let dlMap = Dictionary(uniqueKeysWithValues: dlPlan.map { ($0.fileName, $0) })
+        let mediaPlan = SmartOrganizeEngine.plan(in: orgDir, options: OrganizeOptions(rule: .mediaCreator))
+        let mediaMap = Dictionary(uniqueKeysWithValues: mediaPlan.map { ($0.fileName, $0) })
+        check("智能整理预览：准确分类下载/相机素材，保留子文件夹并自动避让目标重名",
+              dlPlan.count == 5 &&
+              dlMap["App.dmg"]?.category == "安装包" &&
+              dlMap["archive.zip"]?.category == "压缩包" &&
+              dlMap["合同.pdf"]?.category == "文稿与表格" &&
+              dlMap["shot.png"]?.renamedForConflict == true &&
+              dlMap["shot.png"]?.targetURL.lastPathComponent == "shot 2.png" &&
+              mediaMap["DJI_0001.LRF"]?.category == "代理与字幕" &&
+              !dlPlan.contains(where: { $0.fileName == "已有项目" }),
+              "dl=\(dlPlan.map { "\($0.fileName)->\($0.category)/\($0.targetURL.lastPathComponent)" })")
+
+        // 4) 智能整理时间过滤（minAgeDays）与按年月归档
+        let oldDate = Date(timeIntervalSinceNow: -20 * 86400)
+        try? fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: oPdf.path)
+        let agePlan = SmartOrganizeEngine.plan(in: orgDir, options: OrganizeOptions(rule: .byYearMonth, minAgeDays: 10))
+        check("智能整理预览：按修改时间天数阈值筛选并生成 YYYY-MM 目标文件夹",
+              agePlan.count == 1 && agePlan[0].fileName == "合同.pdf" && agePlan[0].category.count == 7 && agePlan[0].category.contains("-"),
+              "agePlan=\(agePlan.map { "\($0.fileName)->\($0.category)" })")
+
+        // 5) 智能整理执行 + 单步撤销完整还原
+        let execOrg = SmartOrganizeEngine.execute(dlPlan)
+        let movedOK = execOrg.errors.isEmpty && execOrg.movedCount == 5 &&
+            fm.fileExists(atPath: orgDir.appendingPathComponent("安装包/App.dmg").path) &&
+            fm.fileExists(atPath: orgDir.appendingPathComponent("图片与截图/shot 2.png").path) &&
+            !fm.fileExists(atPath: oDmg.path)
+        var orgUndoneOK = false
+        if let uop = execOrg.undoOp, let inv = try? FileOps.undoWithInverse(uop) {
+            orgUndoneOK = fm.fileExists(atPath: oDmg.path) &&
+                fm.fileExists(atPath: oPng.path) &&
+                fm.fileExists(atPath: oConflict.path) &&
+                !fm.fileExists(atPath: orgDir.appendingPathComponent("安装包").path)
+            for t in inv.trashed where t.path.contains("/.Trash") { try? fm.removeItem(at: t) }
+        }
+        check("智能整理执行与撤销：一键归档全部选中文件，单步撤销无损还原且清理新建空目录",
+              movedOK && orgUndoneOK,
+              "moved=\(execOrg.movedCount) movedOK=\(movedOK) undoneOK=\(orgUndoneOK) errs=\(execOrg.errors)")
+
+        try? fm.removeItem(at: V12)
     }
 }

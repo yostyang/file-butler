@@ -26,6 +26,7 @@ enum Settings {
         static let calcFolderSizes = "calcFolderSizes"
         static let showGitStatus = "showGitStatus"
         static let columnBrowserWidth = "columnBrowserWidth"
+        static let networkServers = "networkServers"
         static func paneTabs(_ i: Int) -> String { "pane\(i)Tabs" }
         static func paneModes(_ i: Int) -> String { "pane\(i)Modes" }
         static func paneCur(_ i: Int) -> String { "pane\(i)Cur" }
@@ -103,6 +104,13 @@ enum Settings {
             return (try? JSONDecoder().decode([WorkspaceLayout].self, from: d)) ?? []
         }
         set { ud.set(try? JSONEncoder().encode(newValue), forKey: Key.savedLayouts) }
+    }
+    static var networkServers: [NetworkServer] {
+        get {
+            guard let d = ud.data(forKey: Key.networkServers) else { return [] }
+            return (try? JSONDecoder().decode([NetworkServer].self, from: d)) ?? []
+        }
+        set { ud.set(try? JSONEncoder().encode(newValue), forKey: Key.networkServers) }
     }
     static func loadPane(_ i: Int) -> (paths: [String], modes: [String], current: Int) {
         (ud.stringArray(forKey: Key.paneTabs(i)) ?? [],

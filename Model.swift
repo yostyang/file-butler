@@ -115,6 +115,9 @@ final class AppState: ObservableObject {
     @Published var imageBatchReq: ImageBatchReq?
     @Published var dirSyncReq: DirSyncReq?
     @Published var contentSearchReq: ContentSearchReq?
+    @Published var smartOrganizeReq: SmartOrganizeReq?
+    @Published var showNetworkVolumes = false
+    @Published var networkServers: [NetworkServer] = []
     @Published var calcFolderSizes: Bool = Settings.calcFolderSizes {
         didSet {
             Settings.calcFolderSizes = calcFolderSizes
@@ -190,6 +193,7 @@ final class AppState: ObservableObject {
         bookmarks = Settings.bookmarks
         recents = Settings.recents
         savedSearches = Settings.savedSearches
+        networkServers = Settings.networkServers
         var ps: [PaneModel] = []
         for i in 0..<2 {
             let (saved, modes, cur) = Settings.loadPane(i)
@@ -708,6 +712,76 @@ final class AppState: ObservableObject {
         let t = activeTab
         let root = dir ?? (t.viewMode == .column && !t.isGlobalSearch ? t.columnChain.last : nil) ?? t.path
         contentSearchReq = ContentSearchReq(root: root.standardizedFileURL)
+    }
+    func openSmartOrganize(in dir: URL? = nil) {
+        let t = activeTab
+        let root = dir ?? (t.viewMode == .column && !t.isGlobalSearch ? t.columnChain.last : nil) ?? t.path
+        smartOrganizeReq = SmartOrganizeReq(root: root.standardizedFileURL)
+    }
+    func applySmartOrganize(_ actions: [OrganizeAction], in root: URL, done: @escaping () -> Void) {
+        guard !actions.isEmpty else { done(); return }
+        let p = beginOp("智能整理", count: actions.count, kind: .move, first: actions[0].fileName, dest: root.lastPathComponent)
+        let targetRoot = root.standardizedFileURL
+        opQueue.async { [weak self] in
+            let res = SmartOrganizeEngine.execute(actions, progress: p)
+            DispatchQueue.main.async {
+                guard let self = self else { done(); return }
+                self.endOp(p)
+                if let undoOp = res.undoOp { self.recordUndo(undoOp) }
+                self.reload(dirs: [targetRoot])
+                if !res.errors.isEmpty {
+                    self.showError("部分文件整理失败", res.errors.joined(separator: "\n"))
+                }
+                done()
+            }
+        }
+    }
+    func saveNetworkServer(_ server: NetworkServer, password: String?) {
+        if let idx = networkServers.firstIndex(where: { $0.id == server.id }) {
+            networkServers[idx] = server
+        } else {
+            networkServers.append(server)
+        }
+        Settings.networkServers = networkServers
+        if server.savePassword, let pwd = password, !pwd.isEmpty {
+            NetworkKeychain.savePassword(pwd, for: server.id)
+        } else if !server.savePassword {
+            NetworkKeychain.deletePassword(for: server.id)
+        }
+    }
+    func removeNetworkServer(_ server: NetworkServer) {
+        networkServers.removeAll { $0.id == server.id }
+        Settings.networkServers = networkServers
+        NetworkKeychain.deletePassword(for: server.id)
+    }
+    func mountNetworkServer(_ server: NetworkServer, password: String? = nil, completion: ((Result<URL, FBError>) -> Void)? = nil) {
+        if let mounted = server.matchedVolume(in: volumes) {
+            go(mounted.url)
+            completion?(.success(mounted.url))
+            return
+        }
+        let pwd = password ?? (server.savePassword ? NetworkKeychain.loadPassword(for: server.id) : nil)
+        busyText = "正在挂载网络卷「\(server.displayName)」…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let res = NetworkVolumeEngine.mount(server: server, password: pwd)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.busyText = nil
+                switch res {
+                case .success(let mountURL):
+                    if let idx = self.networkServers.firstIndex(where: { $0.id == server.id }) {
+                        self.networkServers[idx].lastMountPath = mountURL.standardizedFileURL.path
+                        Settings.networkServers = self.networkServers
+                    }
+                    self.scheduleVolumeRefresh()
+                    self.go(mountURL)
+                    completion?(.success(mountURL))
+                case .failure(let err):
+                    if completion == nil { self.showError("无法挂载「\(server.displayName)」", err.localizedDescription) }
+                    completion?(.failure(err))
+                }
+            }
+        }
     }
     func beginImageBatch(_ urls: [URL]) {
         let imgs = urls.filter { isImageFile($0) }

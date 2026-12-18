@@ -37,6 +37,8 @@ struct ContentView: View {
         .sheet(item: $app.imageBatchReq, onDismiss: { app.focusActiveTable() }) { r in ImageBatchSheet(urls: r.urls).environmentObject(app) }
         .sheet(item: $app.dirSyncReq, onDismiss: { app.focusActiveTable() }) { r in DirSyncSheet(req: r, showHidden: app.showHidden).environmentObject(app) }
         .sheet(item: $app.contentSearchReq, onDismiss: { app.focusActiveTable() }) { r in ContentSearchSheet(root: r.root, showHidden: app.showHidden).environmentObject(app) }
+        .sheet(item: $app.smartOrganizeReq, onDismiss: { app.focusActiveTable() }) { r in SmartOrganizeSheet(root: r.root, showHidden: app.showHidden).environmentObject(app) }
+        .sheet(isPresented: $app.showNetworkVolumes, onDismiss: { app.focusActiveTable() }) { NetworkVolumesSheet().environmentObject(app) }
         .alert(app.alert?.title ?? "", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             if app.alert?.fda == true { Button("打开完全磁盘访问权限设置") { NSWorkspace.shared.open(fdaURL) } }
             Button("好", role: .cancel) {}
@@ -125,6 +127,8 @@ struct CompactToolbarActions: View {
               .item(a.showPreview ? "隐藏预览" : "显示预览", nil, false, true) { a.showPreview.toggle() },
               .item(a.showHidden ? "不显示隐藏文件" : "显示隐藏文件", nil, false, true) { a.showHidden.toggle() },
               .item("双栏目录对比与同步…", nil, false, true) { a.openDirSync() },
+              .item("智能整理当前文件夹…", nil, false, true) { a.openSmartOrganize() },
+              .item("连接服务器 / 网络卷…", nil, false, true) { a.showNetworkVolumes = true },
               .item("空间分析", nil, false, true) { a.sizeReq = SizeReq(url: t.path) },
               .item("把当前文件夹加入书签", nil, false, true) { a.addBookmark(t.path) }]
         let m = NSMenu(); fillMenu(m, e, app: a)
@@ -198,6 +202,8 @@ struct MoreMenu: View {
               .item(a.showPreview ? "隐藏预览" : "显示预览", nil, false, true) { a.showPreview.toggle() },
               .item(a.showHidden ? "不显示隐藏文件" : "显示隐藏文件", nil, false, true) { a.showHidden.toggle() },
               .item("双栏目录对比与同步…", nil, false, true) { a.openDirSync() },
+              .item("智能整理当前文件夹…", nil, false, true) { a.openSmartOrganize() },
+              .item("连接服务器 / 网络卷…", nil, false, true) { a.showNetworkVolumes = true },
               .item("空间分析", nil, false, true) { a.sizeReq = SizeReq(url: t.path) },
               .item("把当前文件夹加入书签", nil, false, true) { a.addBookmark(t.path) }]
         let m = NSMenu(); fillMenu(m, e, app: a)
@@ -388,9 +394,24 @@ struct SidebarView: View {
                     ForEach(app.favorites, id: \.self) { row($0, name: $0.path.hasSuffix("CloudDocs") ? "iCloud 云盘" : nil) }
                     trashSidebarRow
                 }
-                Section("位置") {
+                Section {
                     ForEach(app.volumes) { v in
                         volumeRow(v)
+                    }
+                    if !app.networkServers.isEmpty {
+                        ForEach(app.networkServers) { s in
+                            networkServerRow(s)
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("位置")
+                        Spacer()
+                        Button { app.showNetworkVolumes = true } label: {
+                            Image(systemName: "server.rack").font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("连接服务器 / 网络卷 ⇧⌘K")
                     }
                 }
                 Section {
@@ -539,6 +560,43 @@ struct SidebarView: View {
                 Divider()
                 Button("推出“\(v.name)”") { app.ejectVolume(v) }
             }
+        }
+    }
+    func networkServerRow(_ s: NetworkServer) -> some View {
+        let mounted = s.matchedVolume(in: app.volumes)
+        return Button {
+            if let mv = mounted { app.go(mv.url) }
+            else { app.mountNetworkServer(s) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: s.proto == .smb ? "externaldrive.connected.to.line.below" : "globe")
+                    .font(.system(size: 13))
+                    .foregroundStyle(mounted != nil ? accentA : .secondary)
+                    .frame(width: 18, height: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(s.displayName).lineLimit(1)
+                    Text(mounted != nil ? "已挂载 · \(s.proto.shortBadge)" : "\(s.proto.shortBadge) · 点击连接")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if mounted != nil {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                }
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(s.displayAddress)
+        .contextMenu {
+            Button(mounted != nil ? "打开" : "连接并挂载") {
+                if let mv = mounted { app.go(mv.url) }
+                else { app.mountNetworkServer(s) }
+            }
+            if let mv = mounted, mv.isEjectable {
+                Button("推出") { app.ejectVolume(mv) }
+            }
+            Divider()
+            Button("管理网络卷…") { app.showNetworkVolumes = true }
+            Button("移除服务器") { app.removeNetworkServer(s) }
         }
     }
     func pinnedTile(_ p: PinnedFolder) -> some View {

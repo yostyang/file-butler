@@ -3,8 +3,7 @@
 > 最后更新：2026-12-17  
 > 仓库地址：https://github.com/yostyang/file-butler  
 > 本地工作目录：`/Users/yost/yostyang/yost-dev-soft/file-butler`（分支：`main`）  
-> 已发布最新版本：`v1.0.1`（commit `7bee214`）  
-> 当前待发布版本：`v1.1.0`（纯本地文件内容搜索 `⇧⌘F`、`⌘E` 最近访问文件夹快跳、Git 状态弹窗一键过滤「只看当前目录已修改文件」）
+> 当前版本：`v1.2.0`（Homebrew Tap 落地、原生 SMB/WebDAV 网络卷连接管理 `⇧⌘K`、预览式本地智能整理规则 `⌥⌘O`）
 
 ---
 
@@ -26,18 +25,16 @@
 
 ---
 
-## 二、当前精确状态（`v1.0.1` 已发布 / `v1.1.0` 开发完成待发布）
+## 二、当前精确状态（`v1.2.0`）
 
-**最近一次完整发布基线（`v1.0.1`，commit `7bee214`）**：
-- 文件操作自测：**186 通过，0 失败**（`v1.1.0` 新增 5 项，总计 191 项）
-- 界面与 `< 50ms` 阻塞测试：**264 通过，0 失败**
-- Golden 基准截图对比：**19 通过，0 失败**
-- GitHub Release：`v1.0.1` 已附带独立 `SHA256SUMS` 校验文件；`build.sh` 自动兼容 macOS 27 Beta CLT SDK 回退；`packaging/homebrew/file-butler.rb` 已就绪。
+**无人值守自动化通道（`com.yost.filebutler.autorelease`）**：
+- 监听 `.release-queue/trigger.json`，自动在真实用户会话下执行 `./test.sh` / `./build.sh` / `./release.sh`，结果输出至 `.release-queue/status.json` 与 `.release-queue/last-result.log`。
 
-### `v1.1.0` 核心改动清单
-1. **纯本地文件内容搜索（`⇧⌘F` · `ContentSearch.swift`）**：流式扫描当前目录文本文件，自动跳过二进制（扩展名 + 前 4KB NUL 字节检测）与 `.git`/`node_modules`/`.build`/`DerivedData` 等缓存目录；支持区分大小写（`Aa`）、全词匹配、扩展名过滤、包含隐藏文件、严格 `CancelToken` 取消与 4MB/200 文件上限，命中结果提供行号上下文高亮预览与一键定位/用编辑器打开。
-2. **最近访问文件夹快跳（`⌘E` · `Palette.swift` / `Model.swift`）**：`AppState.recents` 上限提至 30 条（侧边栏保持 15 条）；`PaletteModel.Mode.recentFolders` 聚合最近访问、置顶文件夹与收藏，零磁盘 IO、支持中文拼音模糊直达及 `↩` 当前栏 / `⌘↩` 新标签页 / `⌥↩` 另一栏打开。
-3. **Git 状态弹窗一键过滤「只看当前目录已修改文件」（`TabModel.swift` / `Views.swift`）**：复用内存 `TabChrome.gitInfo`（零新子进程），切换目录或 Git 状态降级/关闭时自动复位；状态栏胶囊旁展示「仅变更 ×」快捷清除，亦可在 `⌘K` 命令面板切换。
+### `v1.2.0` 核心改动清单
+1. **Homebrew Tap 自动落地（`scripts/update-homebrew-tap.sh` + `release.sh`）**：发版完成并校验 `SHA256SUMS` 后自动同步 `packaging/homebrew/file-butler.rb` 与 `yostyang/homebrew-tap`（支持 `brew install --cask yostyang/tap/file-butler`）。
+2. **原生网络卷连接管理（`⇧⌘K` · `NetworkVolumes.swift`）**：基于 `NetFS` + `Security` 钥匙串实现 SMB / WebDAV 收藏、加密密码存储、一键挂载与侧边栏状态识别（零后台轮询）。
+3. **预览式本地智能整理规则（`⌥⌘O` · `SmartOrganize.swift`）**：4 套本地归档规则（下载清理、媒体素材归档、按类型、按修改年月），支持按天数/隐藏项筛选、逐项预览、冲突自动重命名、跳过子文件夹，整批归入单步 `UndoOp` 撤销栈。
+4. **新增 5 项 `v1.2.0` 自动化自测（`SelfTestV063.swift`）**：文件操作自测总计 196 项。
 
 ---
 
@@ -59,9 +56,12 @@
 | [DirSync.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/DirSync.swift) | `⌥⌘D` 双栏目录对比引擎与安全同步弹窗（NFC 归一化 + 2s 容差 + 可选 SHA-256 + 废纸篓单步撤销） |
 | [SizeAnalysis.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/SizeAnalysis.swift) | `⌥⌘S` 空间分析（旭日图、按类型占比、AI/开发缓存专项识别、两阶段 SHA-256 重复文件清理） |
 | [Shelf.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Shelf.swift) | 底栏文件架 + 置顶迷你浮窗（`FloatingShelfController` `NSPanel`）+ 批量重命名 / 跨目录打包 ZIP |
+| [NetworkVolumes.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/NetworkVolumes.swift) | `⇧⌘K` 原生 SMB / WebDAV 网络卷管理（`NetFS` 挂载 + `Security` 钥匙串凭据 + 收藏持久化） |
+| [SmartOrganize.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/SmartOrganize.swift) | `⌥⌘O` 预览式本地智能整理引擎与弹窗（4 套规则 + 冲突自动重命名 + 整批单步 `UndoOp`） |
 | [BatchRename.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/BatchRename.swift) / [ImageTools.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/ImageTools.swift) | 两步安全批量重命名面板、图片批量转格式/缩放/翻转 |
 | [Search.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Search.swift) / [FastSearch.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/FastSearch.swift) / [ContentSearch.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/ContentSearch.swift) / [Palette.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Palette.swift) | `PinyinMatcher`、自然语言条件解析、多条件搜索、`searchfs(2)` 全盘极速搜、`⇧⌘F` 纯本地文件内容搜索、`⌘K` 命令面板与 `⌘E` 最近目录快跳 |
 | [Menus.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Menus.swift) / [Controller.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Controller.swift) / [Settings.swift](file:///Users/yost/yostyang/yost-dev-soft/file-butler/Settings.swift) | 右键菜单统一描述（含废纸篓专属菜单）、键盘/QuickLook 控制器、`UserDefaults` 集中管理 |
+| `scripts/auto-runner.sh` / `scripts/update-homebrew-tap.sh` | 无人值守 `launchd` 测试/发版桥接器、Homebrew Tap 自动同步脚本 |
 | `SelfTest*.swift` / `UITest*.swift` | 文件操作自测（`--selftest`）、进程内真实 UI 与主线程 `< 50ms` 测试（`--uitest`）、Golden 像素比对（`--compare`） |
 
 ---
@@ -91,9 +91,8 @@
 
 ---
 
-## 五、后续 `v1.2+` 规划路线图
+## 五、后续 `v1.3+` 规划方向
 
-1. **Homebrew Tap 落地**：创建 `yostyang/homebrew-tap` 仓库并推送 `packaging/homebrew/file-butler.rb`（填入最新 Release 的真实 `SHA256SUMS`）。
-2. **`v1.2.0` 差异化大方向（按需二选一）**：
-   - **方向 A**：原生网络卷连接管理器（SMB / WebDAV 收藏、钥匙串凭据、一键挂载/卸载与断线保护）。
-   - **方向 B**：预览式本地智能整理规则（下载目录/相机素材按日期与类型一键归档，全部走撤销栈）。
+1. 可自定义智能整理规则（保存常用规则模板、按文件名/扩展名正则归档）。
+2. SFTP / 远程目录预览或网络卷自动重连增强。
+3. 持续打磨性能与社区反馈。
