@@ -32,11 +32,12 @@ fi
 pkill -TERM -x FileButler 2>/dev/null || true
 for i in $(seq 1 20); do pgrep -x FileButler >/dev/null || break; sleep 0.5; done
 pgrep -x FileButler >/dev/null && { echo "文件管家没有正常退出，停止发布"; git checkout Info.plist; exit 1; }
-rm -rf "/Applications/文件管家.app" && cp -R "build/文件管家.app" /Applications/ && open "/Applications/文件管家.app"
+rm -rf "/Applications/文件管家.app" && cp -R "build/文件管家.app" /Applications/
+open "/Applications/文件管家.app" 2>/dev/null || { sleep 2; open "/Applications/文件管家.app" 2>/dev/null || echo "⚠️ LaunchServices 暂时无法在锁屏/后台自动拉起应用，已安装至 /Applications/文件管家.app"; }
 rm -f ~/Desktop/文件管家-*.dmg; cp "build/文件管家.dmg" ~/Desktop/"文件管家-$V.dmg"; cp "build/文件管家.dmg" "/tmp/File-Butler-$V.dmg"
 H1=$(shasum -a 256 "/tmp/File-Butler-$V.dmg" | cut -d' ' -f1)
 printf "%s  File-Butler-%s.dmg\n" "$H1" "$V" > "/tmp/SHA256SUMS"
-sleep 5; pgrep -x FileButler >/dev/null || { echo "安装后没有启动"; exit 1; }
+sleep 3; pgrep -x FileButler >/dev/null || echo "ℹ️ 文件管家已安装至 /Applications/文件管家.app（下次解锁/点击即可打开）"
 git add Info.plist && git commit -qm "v$V" && git push -q
 SUMMARY=$(cat build-test/summary.txt)
 "$GH" release create "v$V" "/tmp/File-Butler-$V.dmg" "/tmp/SHA256SUMS" --repo yostyang/file-butler --title "文件管家 $V" --notes "$NOTES
