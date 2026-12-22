@@ -974,6 +974,17 @@ extension SelfTest {
               contentFound && hasSnippet,
               "found=\(contentFound) snip=\(sm.contentSnippets[pFileB.standardizedFileURL.path] ?? "nil")")
 
+        // 5) v1.3.1：默认搜索范围为整台 Mac + 相关性打分（精准/用户目录高于缓存/node_modules）
+        let freshModal = SearchModalModel()
+        let homeP = fm.homeDirectoryForCurrentUser.path
+        let userHit = FileItem(url: URL(fileURLWithPath: homeP + "/Desktop/report.pdf"), name: "report.pdf", isDir: false, isPackage: false, size: 1024, modified: now, created: now, kind: "PDF", hidden: false, tags: [])
+        let cacheHit = FileItem(url: URL(fileURLWithPath: homeP + "/Library/Caches/com.foo/report_backup.pdf"), name: "report_backup.pdf", isDir: false, isPackage: false, size: 1024, modified: now.addingTimeInterval(-90 * 86400), created: now, kind: "PDF", hidden: false, tags: [])
+        let sUser = SearchModalModel.relevanceScore(item: userHit, query: "report", currentRootPath: homeP + "/Downloads", homePath: homeP, now: now)
+        let sCache = SearchModalModel.relevanceScore(item: cacheHit, query: "report", currentRootPath: homeP + "/Downloads", homePath: homeP, now: now)
+        check("居中搜索框（v1.3.1）：默认范围为整台 Mac，且用户目录精准命中显著高于系统缓存路径",
+              freshModal.scope == .mac && sUser > sCache + 500,
+              "defaultScope=\(freshModal.scope.rawValue) sUser=\(sUser) sCache=\(sCache)")
+
         app.savedSearchResults = prevSavedResults
         Settings.savedSearchResults = prevSavedResults
         try? fm.removeItem(at: V13)

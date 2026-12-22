@@ -1,6 +1,6 @@
 cask "file-butler" do
-  version "1.2.0"
-  sha256 "4d6cb40ba0e01b910b93a27ebe12de8a6671aa379729c110f26ed341522b46a2"
+  version "1.3.0"
+  sha256 "333c40ba9848d31f2946bdb890fe8cdaa5e287903bbb81e7d25042e2c2700aa4"
 
   repo = "https://github.com/yostyang/file-butler"
   url "#{repo}/releases/download/v#{version}/File-Butler-#{version}.dmg"

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - v1.3.0 已保存的搜索结果快照（固定结果列表，持久化到 UserDefaults，支持侧边栏直达、搜索框内回顾与导出清单）
 struct SavedSearchResult: Codable, Equatable, Identifiable {
@@ -49,7 +50,8 @@ struct SavedSearchResult: Codable, Equatable, Identifiable {
 final class SearchModalModel: ObservableObject {
     @Published private(set) var visible = false
     @Published var query = ""
-    @Published var scope: SearchScope = .subfolders
+    /// 与 Raycast / 访达一致：默认搜「整台 Mac」
+    @Published var scope: SearchScope = .mac
     @Published var matchMode: SearchMatch = .name
     @Published var activeCriteria: [SearchCriterion] = []
     @Published var activeCriteriaSummary: String?
@@ -67,6 +69,19 @@ final class SearchModalModel: ObservableObject {
     private var searchGen = 0
     private var toastGen = 0
     private var savedBaseItems: [FileItem] = []
+    private var mdQuery: NSMetadataQuery?
+    private var mdObservers: [NSObjectProtocol] = []
+
+    deinit {
+        stopMDQuery()
+    }
+
+    private func stopMDQuery() {
+        mdQuery?.stop()
+        mdQuery = nil
+        mdObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        mdObservers = []
+    }
 
     var rootURL: URL {
         guard let app = app else { return FileManager.default.homeDirectoryForCurrentUser }
@@ -88,6 +103,7 @@ final class SearchModalModel: ObservableObject {
         if let w = app.testWindow ?? NSApplication.shared.keyWindow, w.attachedSheet != nil { NSSound.beep(); return }
         app.palette.close(refocus: false)
         token.cancel()
+        stopMDQuery()
         searchGen += 1
         showSaveBar = false
         statusToast = nil
@@ -125,6 +141,7 @@ final class SearchModalModel: ObservableObject {
 
     func close(refocus: Bool = true) {
         token.cancel()
+        stopMDQuery()
         searchGen += 1
         guard visible else { return }
         visible = false
@@ -142,6 +159,7 @@ final class SearchModalModel: ObservableObject {
 
     func openSavedInsideModal(_ sr: SavedSearchResult) {
         token.cancel()
+        stopMDQuery()
         searchGen += 1
         searching = false
         viewingSaved = sr
@@ -208,8 +226,121 @@ final class SearchModalModel: ObservableObject {
         selected = 0
     }
 
+    /// 判断目录是否位于系统未建 Spotlight 索引的临时路径（如 /tmp、/var/folders）
+    private static func isUnindexedTempPath(_ path: String) -> Bool {
+        let p = resolvedFilePath(path)
+        return p.hasPrefix("/private/tmp") || p.hasPrefix("/private/var")
+    }
+
+    /// 零磁盘 syscall：直接从 Spotlight 的 NSMetadataItem 内存属性构造 FileItem
+    static func makeItemFromMetadata(_ md: NSMetadataItem) -> FileItem? {
+        guard let p = md.value(forAttribute: NSMetadataItemPathKey) as? String, !p.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: p)
+        let name = (md.value(forAttribute: NSMetadataItemFSNameKey) as? String) ?? url.lastPathComponent
+        let types = (md.value(forAttribute: kMDItemContentTypeTree as String) as? [String]) ?? []
+        let primaryType = md.value(forAttribute: kMDItemContentType as String) as? String
+        let isDir = types.contains("public.folder") || primaryType == "public.folder"
+        let isPkg = types.contains("com.apple.package") || types.contains("com.apple.bundle")
+        let size = (md.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value ?? 0
+        let mod = md.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date
+        let cre = md.value(forAttribute: NSMetadataItemFSCreationDateKey) as? Date
+        let hidden = (md.value(forAttribute: "kMDItemFSInvisible") as? NSNumber)?.boolValue ?? name.hasPrefix(".")
+        let tags = (md.value(forAttribute: "kMDItemUserTags") as? [String]) ?? []
+        let ut = primaryType.flatMap { UTType($0) } ?? UTType(filenameExtension: url.pathExtension)
+        return FileItem(
+            url: url,
+            name: name,
+            isDir: isDir,
+            isPackage: isPkg,
+            size: size,
+            modified: mod,
+            created: cre,
+            kind: kindName(ut, isDir: isDir, isPackage: isPkg),
+            hidden: hidden,
+            tags: tags
+        )
+    }
+
+    /// Raycast 风格相关性打分：精准/前缀匹配、用户常用目录、近期修改优先，系统缓存与依赖目录降权
+    static func relevanceScore(item: FileItem, query: String, currentRootPath: String, homePath: String, now: Date) -> Int {
+        var score = 0
+        let q = query.lowercased()
+        let name = item.name.lowercased()
+        let stem = (name as NSString).deletingPathExtension
+        if !q.isEmpty {
+            if name == q || stem == q { score += 1200 }
+            else if name.hasPrefix(q) { score += 800 }
+            else if name.contains(q) { score += 350 }
+            else if let py = PinyinMatcher.score(q, item.name) { score += py }
+        }
+        let path = item.url.path
+        if !currentRootPath.isEmpty && (path == currentRootPath || path.hasPrefix(currentRootPath + "/")) {
+            score += 280
+        }
+        let noiseTokens = [
+            "/Library/Caches/", "/Library/Containers/", "/Library/Group Containers/",
+            "/Library/Application Support/", "/System/", "/usr/", "/private/var/",
+            "/node_modules/", "/.git/", "/.build/", "/DerivedData/"
+        ]
+        if noiseTokens.contains(where: { path.contains($0) }) {
+            score -= 600
+        } else if path.hasPrefix(homePath + "/Desktop/") ||
+                  path.hasPrefix(homePath + "/Documents/") ||
+                  path.hasPrefix(homePath + "/Downloads/") ||
+                  path.hasPrefix("/Applications/") {
+            score += 220
+        } else if path.hasPrefix(homePath + "/") {
+            score += 140
+        } else if path.hasPrefix("/Volumes/") {
+            score += 100
+        }
+        if let mod = item.modified {
+            let age = now.timeIntervalSince(mod)
+            if age < 7 * 86400 { score += 90 }
+            else if age < 30 * 86400 { score += 45 }
+            else if age < 365 * 86400 { score += 15 }
+        }
+        if item.isFolderLike { score += 20 }
+        return score
+    }
+
+    /// 0ms 内存预匹配：立刻过滤当前目录（以及整台 Mac 模式下的收藏/置顶/最近目录）
+    private func instantMemoryMatches(query q: String, crits: [SearchCriterion], scope: SearchScope, app: AppState, limit: Int) -> [FileItem] {
+        var out: [FileItem] = []
+        var seen = Set<String>()
+        func consider(_ it: FileItem) {
+            guard out.count < limit else { return }
+            let p = it.url.standardizedFileURL.path
+            guard seen.insert(p).inserted else { return }
+            guard (q.isEmpty || PinyinMatcher.matches(q, in: it.name)) else { return }
+            guard crits.allSatisfy({ $0.field == .contents || matchCriterion(it, $0) }) else { return }
+            out.append(it)
+        }
+        for it in app.activeTab.items { consider(it) }
+        if scope == .mac && crits.isEmpty && !q.isEmpty {
+            let quickURLs = app.favorites + app.visiblePinnedFolders.map { $0.url } + app.recents.prefix(15)
+            for u in quickURLs {
+                let name = u.lastPathComponent
+                if PinyinMatcher.matches(q, in: name) {
+                    let std = u.standardizedFileURL
+                    if seen.insert(std.path).inserted {
+                        out.append(makeItem(std))
+                    }
+                }
+            }
+        }
+        let now = Date()
+        let rootPath = rootURL.standardizedFileURL.path
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        return out.sorted {
+            Self.relevanceScore(item: $0, query: q, currentRootPath: rootPath, homePath: homePath, now: now) >
+            Self.relevanceScore(item: $1, query: q, currentRootPath: rootPath, homePath: homePath, now: now)
+        }
+    }
+
     func runSearch() {
         token.cancel()
+        stopMDQuery()
         let tok = CancelToken()
         token = tok
         searchGen += 1
@@ -230,18 +361,14 @@ final class SearchModalModel: ObservableObject {
         let hidden = app.showHidden
         let curScope = scope
         let curMode = matchMode
-        let limit = 500
+        let limit = 200
 
         // 1) 当前文件夹文件名搜索：直接过滤内存中的 items，零延迟
         if curMode == .name && curScope == .folder {
-            let base = app.activeTab.items
-            let hits = base.filter { it in
-                (q.isEmpty || PinyinMatcher.matches(q, in: it.name)) &&
-                crits.allSatisfy { $0.field == .contents || matchCriterion(it, $0) }
-            }
+            let hits = instantMemoryMatches(query: q, crits: crits, scope: .folder, app: app, limit: limit)
             searching = false
             contentSnippets = [:]
-            results = Array(hits.prefix(limit))
+            results = hits
             selected = 0
             return
         }
@@ -256,17 +383,19 @@ final class SearchModalModel: ObservableObject {
             results = []
             contentSnippets = [:]
             selected = 0
+            let searchRoot = curScope == .mac ? FileManager.default.homeDirectoryForCurrentUser : root
             let opts = ContentSearchOptions(caseSensitive: false, wholeWord: false, includeHidden: hidden, extensionsFilter: "")
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) { [weak self] in
                 if tok.isCancelled { return }
                 var collected: [FileItem] = []
                 var snippets: [String: String] = [:]
                 var seen = Set<String>()
-                _ = ContentSearchEngine.search(root: root, query: q, options: opts, token: tok) { batch, _ in
+                _ = ContentSearchEngine.search(root: searchRoot, query: q, options: opts, token: tok) { batch, _ in
                     if tok.isCancelled { return }
                     var newItems: [FileItem] = []
                     var newSnips: [String: String] = [:]
                     for h in batch {
+                        if collected.count + newItems.count >= limit { break }
                         let p = h.url.standardizedFileURL.path
                         guard seen.insert(p).inserted else { continue }
                         let it = makeItem(h.url)
@@ -297,50 +426,244 @@ final class SearchModalModel: ObservableObject {
             return
         }
 
-        // 3) 子文件夹 / 整台 Mac 文件名搜索（防抖 0.14s，支持取消）
+        // 3) 整台 Mac / 含子文件夹文件名搜索：
+        //    先 0ms 填充内存即时命中，再经 50ms 轻防抖走 Spotlight 内存索引（毫秒级，零磁盘 syscall）+ 相关性排序；
+        //    对未建 Spotlight 索引的临时目录（如 /tmp）或 Spotlight 0 命中（如中文拼音首字母/未索引外置盘）自动回退快速枚举。
+        let instant = instantMemoryMatches(query: q, crits: crits, scope: curScope, app: app, limit: limit)
         searching = true
-        results = []
         contentSnippets = [:]
+        results = instant
         selected = 0
+
+        let rootPath = root.standardizedFileURL.path
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
         let extVols = app.volumes.filter { $0.url.path != "/" }.map { $0.url }
+        let useSpotlight: Bool = {
+            if curScope == .mac { return true }
+            return !Self.isUnindexedTempPath(rootPath)
+        }()
 
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.14) { [weak self] in
-            if tok.isCancelled { return }
-            var collected: [FileItem] = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self = self, !tok.isCancelled, self.searchGen == gen else { return }
+            if useSpotlight {
+                self.startSpotlightSearch(
+                    query: q,
+                    crits: crits,
+                    scope: curScope,
+                    root: root,
+                    rootPath: rootPath,
+                    homePath: homePath,
+                    hidden: hidden,
+                    limit: limit,
+                    instant: instant,
+                    extVols: extVols,
+                    tok: tok,
+                    gen: gen
+                )
+            } else {
+                self.startFastFallbackSearch(
+                    query: q,
+                    crits: crits,
+                    scope: curScope,
+                    root: root,
+                    rootPath: rootPath,
+                    homePath: homePath,
+                    hidden: hidden,
+                    limit: limit,
+                    instant: instant,
+                    extVols: extVols,
+                    tok: tok,
+                    gen: gen
+                )
+            }
+        }
+    }
+
+    /// 极速路径 1：macOS Spotlight 索引直查（NSMetadataQuery + 内存属性零 syscall + Raycast 相关性排序）
+    private func startSpotlightSearch(
+        query q: String,
+        crits: [SearchCriterion],
+        scope curScope: SearchScope,
+        root: URL,
+        rootPath: String,
+        homePath: String,
+        hidden: Bool,
+        limit: Int,
+        instant: [FileItem],
+        extVols: [URL],
+        tok: CancelToken,
+        gen: Int
+    ) {
+        stopMDQuery()
+        let mdq = NSMetadataQuery()
+        var preds: [NSPredicate] = []
+        if !q.isEmpty {
+            let p1 = NSPredicate(format: "kMDItemFSName LIKE[cd] %@", "*\(q)*")
+            let p2 = NSPredicate(format: "kMDItemDisplayName LIKE[cd] %@", "*\(q)*")
+            preds.append(NSCompoundPredicate(orPredicateWithSubpredicates: [p1, p2]))
+        }
+        preds += crits.compactMap { $0.spotlight }
+        mdq.predicate = preds.isEmpty ? NSPredicate(value: true)
+            : (preds.count == 1 ? preds[0] : NSCompoundPredicate(andPredicateWithSubpredicates: preds))
+        mdq.searchScopes = curScope == .mac ? [NSMetadataQueryLocalComputerScope] : [root]
+        mdq.sortDescriptors = [NSSortDescriptor(key: kMDItemContentModificationDate as String, ascending: false)]
+        mdq.notificationBatchingInterval = 0.08
+
+        var lastPublish = Date.distantPast
+        let collect: (Bool) -> Void = { [weak self] finished in
+            guard let self = self, !tok.isCancelled, self.searchGen == gen, let activeQ = self.mdQuery, activeQ === mdq else { return }
+            let now = Date()
+            if !finished && now.timeIntervalSince(lastPublish) < 0.06 { return }
+            lastPublish = now
+
+            activeQ.disableUpdates()
+            let total = activeQ.resultCount
+            let scanCap = min(total, 600)
+            var items: [FileItem] = []
+            items.reserveCapacity(min(scanCap + instant.count, limit))
             var seen = Set<String>()
-            let lock = NSLock()
 
-            func ingest(_ urls: [URL]) {
-                guard !tok.isCancelled else { return }
-                var added: [FileItem] = []
-                for u in urls {
-                    let std = u.standardizedFileURL
-                    if !q.isEmpty && !PinyinMatcher.matches(q, in: std.lastPathComponent) { continue }
-                    let it = makeItem(std)
-                    if !crits.allSatisfy({ $0.field == .contents || matchCriterion(it, $0) }) { continue }
-                    lock.lock()
-                    let ok = collected.count < limit && seen.insert(std.path).inserted
-                    if ok { collected.append(it); added.append(it) }
-                    lock.unlock()
+            // 保留内存即时命中（确保当前目录与拼音命中不丢失）
+            for it in instant {
+                let p = it.url.standardizedFileURL.path
+                if seen.insert(p).inserted { items.append(it) }
+            }
+
+            for i in 0..<scanCap {
+                guard let md = activeQ.result(at: i) as? NSMetadataItem,
+                      let it = Self.makeItemFromMetadata(md) else { continue }
+                if !hidden && it.hidden { continue }
+                let p = it.url.standardizedFileURL.path
+                guard seen.insert(p).inserted else { continue }
+                if !crits.isEmpty && !crits.allSatisfy({ $0.field == .contents || matchCriterion(it, $0, now: now) }) { continue }
+                items.append(it)
+            }
+            activeQ.enableUpdates()
+
+            let ranked = items.sorted {
+                Self.relevanceScore(item: $0, query: q, currentRootPath: rootPath, homePath: homePath, now: now) >
+                Self.relevanceScore(item: $1, query: q, currentRootPath: rootPath, homePath: homePath, now: now)
+            }
+            self.results = Array(ranked.prefix(limit))
+            if self.selected >= self.results.count { self.selected = 0 }
+
+            if finished {
+                self.stopMDQuery()
+                // 若 Spotlight 0 命中（如中文拼音查询或未索引目录），自动回退快速本地扫描
+                if self.results.isEmpty && (!q.isEmpty || !crits.isEmpty) {
+                    self.startFastFallbackSearch(
+                        query: q,
+                        crits: crits,
+                        scope: curScope,
+                        root: root,
+                        rootPath: rootPath,
+                        homePath: homePath,
+                        hidden: hidden,
+                        limit: limit,
+                        instant: instant,
+                        extVols: extVols,
+                        tok: tok,
+                        gen: gen
+                    )
+                } else {
+                    self.searching = false
                 }
-                guard !added.isEmpty else { return }
-                lock.lock(); let snap = collected; lock.unlock()
+            }
+        }
+
+        let nc = NotificationCenter.default
+        mdObservers.append(nc.addObserver(forName: .NSMetadataQueryGatheringProgress, object: mdq, queue: .main) { _ in collect(false) })
+        mdObservers.append(nc.addObserver(forName: .NSMetadataQueryDidUpdate, object: mdq, queue: .main) { _ in collect(false) })
+        mdObservers.append(nc.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: mdq, queue: .main) { _ in collect(true) })
+        mdQuery = mdq
+        if !mdq.start() {
+            stopMDQuery()
+            startFastFallbackSearch(
+                query: q, crits: crits, scope: curScope, root: root,
+                rootPath: rootPath, homePath: homePath, hidden: hidden,
+                limit: limit, instant: instant, extVols: extVols, tok: tok, gen: gen
+            )
+        }
+    }
+
+    /// 极速路径 2：非索引目录 / 拼音兜底 / 外置盘回退（FastSearch.enumerate / catalogSearch + 40ms 批量节流）
+    private func startFastFallbackSearch(
+        query q: String,
+        crits: [SearchCriterion],
+        scope curScope: SearchScope,
+        root: URL,
+        rootPath: String,
+        homePath: String,
+        hidden: Bool,
+        limit: Int,
+        instant: [FileItem],
+        extVols: [URL],
+        tok: CancelToken,
+        gen: Int
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if tok.isCancelled { return }
+            var collected: [FileItem] = instant
+            var seen = Set<String>(instant.map { $0.url.standardizedFileURL.path })
+            let lock = NSLock()
+            var lastPush = Date.distantPast
+
+            func publish(force: Bool) {
+                lock.lock()
+                let now = Date()
+                if !force && now.timeIntervalSince(lastPush) < 0.045 { lock.unlock(); return }
+                lastPush = now
+                let snap = collected
+                lock.unlock()
+                let ranked = snap.sorted {
+                    Self.relevanceScore(item: $0, query: q, currentRootPath: rootPath, homePath: homePath, now: now) >
+                    Self.relevanceScore(item: $1, query: q, currentRootPath: rootPath, homePath: homePath, now: now)
+                }
+                let finalSnap = Array(ranked.prefix(limit))
                 DispatchQueue.main.async {
                     guard let self = self, !tok.isCancelled, self.searchGen == gen else { return }
-                    self.results = snap
+                    self.results = finalSnap
                     if self.selected >= self.results.count { self.selected = 0 }
                 }
             }
 
-            if curScope == .mac && FastSearch.catalogSupported && !q.isEmpty {
+            func ingest(_ urls: [URL]) {
+                guard !tok.isCancelled else { return }
+                var addedCount = 0
+                for u in urls {
+                    if tok.isCancelled { break }
+                    let std = u.standardizedFileURL
+                    if !q.isEmpty && !PinyinMatcher.matches(q, in: std.lastPathComponent) { continue }
+                    lock.lock()
+                    let canAdd = collected.count < limit && !seen.contains(std.path)
+                    lock.unlock()
+                    guard canAdd else { continue }
+                    let it = makeItem(std)
+                    if !crits.allSatisfy({ $0.field == .contents || matchCriterion(it, $0) }) { continue }
+                    lock.lock()
+                    if collected.count < limit && seen.insert(std.path).inserted {
+                        collected.append(it)
+                        addedCount += 1
+                    }
+                    lock.unlock()
+                }
+                if addedCount > 0 { publish(force: false) }
+            }
+
+            if curScope == .mac && FastSearch.catalogSupported && !q.isEmpty && !PinyinMatcher.isASCIIQuery(q) {
                 FastSearch.catalogSearch(
                     query: q,
                     showHidden: hidden,
                     limit: limit,
                     extraVolumes: extVols,
-                    isCancelled: { tok.isCancelled },
+                    isCancelled: {
+                        if tok.isCancelled { return true }
+                        lock.lock(); let full = collected.count >= limit; lock.unlock()
+                        return full
+                    },
                     onBatch: { ingest($0) },
                     done: { _ in
+                        publish(force: true)
                         DispatchQueue.main.async {
                             guard let self = self, !tok.isCancelled, self.searchGen == gen else { return }
                             self.searching = false
@@ -348,7 +671,6 @@ final class SearchModalModel: ObservableObject {
                     }
                 )
             } else {
-                // 子文件夹扫描（含拼音匹配）：当有拼音 ASCII 查询时放宽 enumerate query="" 并在 ingest 用 PinyinMatcher 过滤
                 let usePinyin = !q.isEmpty && PinyinMatcher.isASCIIQuery(q)
                 let enumQuery = usePinyin ? "" : q
                 FastSearch.enumerate(
@@ -362,6 +684,7 @@ final class SearchModalModel: ObservableObject {
                     },
                     onBatch: { ingest($0) },
                     done: {
+                        publish(force: true)
                         DispatchQueue.main.async {
                             guard let self = self, !tok.isCancelled, self.searchGen == gen else { return }
                             self.searching = false
@@ -622,9 +945,9 @@ struct SearchModalCard: View {
             } else {
                 HStack(spacing: 8) {
                     Picker("", selection: Binding(get: { m.scope }, set: { m.setScope($0) })) {
-                        Text(cachedDisplayName(m.rootURL.path)).tag(SearchScope.folder)
-                        Text("含子文件夹").tag(SearchScope.subfolders)
                         Text("整台 Mac").tag(SearchScope.mac)
+                        Text("含子文件夹").tag(SearchScope.subfolders)
+                        Text(cachedDisplayName(m.rootURL.path)).tag(SearchScope.folder)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()

@@ -1,9 +1,9 @@
 # 文件管家（File Butler）接力开发交接文档
 
-> 最后更新：2026-12-18  
+> 最后更新：2026-12-22  
 > 仓库地址：https://github.com/yostyang/file-butler  
 > 本地工作目录：`/Users/yost/yostyang/yost-dev-soft/file-butler`（分支：`main`）  
-> 当前版本：`v1.3.0`（访达式文件夹空格预览含大小与数量、Raycast 风格居中搜索框与搜索结果保存）
+> 当前版本：`v1.3.1`（居中搜索框默认整台 Mac + Spotlight 内存索引毫秒级提速与相关性排序）
 
 ---
 
@@ -25,16 +25,18 @@
 
 ---
 
-## 二、当前精确状态（`v1.3.0`）
+## 二、当前精确状态（`v1.3.1`）
 
 **无人值守自动化通道（`com.yost.filebutler.autorelease`）**：
 - 监听 `.release-queue/trigger.json`，自动在真实用户会话下执行 `./test.sh` / `./build.sh` / `./release.sh`，结果输出至 `.release-queue/status.json` 与 `.release-queue/last-result.log`。
 
-### `v1.3.0` 核心改动清单
-1. **访达式文件夹空格预览（`FolderPeek.swift`）**：对齐 macOS 访达双栏横向预览面板，异步后台计算真实文件夹总大小与直接项目数（如 `6 MB，2 个项目`），支持 `FolderSizeCache` 缓存与切文件夹/关闭立即取消（零后台轮询）。
-2. **Raycast 风格居中搜索框与结果保存（`SearchModal.swift`）**：`⌘F` 或点击放大镜弹出上下左右居中的独立搜索浮层，支持当前目录/含子文件夹/整台 Mac、文件名/正文内容搜索、拼音与自然语言筛选、`↑↓`/`↩`/`⌘↩`/`⌥↩`/`⌘S`/`Esc` 快捷键。
-3. **搜索结果快照持久化与复用（`SavedSearchResult`）**：一键保存当前匹配文件列表为永久快照（`Settings.savedSearchResults`），同时支持存为动态搜索或导出 Markdown 清单；可在搜索框首页与侧边栏「已存搜索」直接回顾、在主文件列表打开、批量入文件架、重命名或删除。
-4. **新增 4 项 `v1.3.0` 自动化自测（`SelfTestV063.swift`）**：文件操作自测总计 200 项，界面测试 264 项，Golden 截图 19 张全通过。
+### `v1.3.1` 核心改动清单
+1. **居中搜索框默认范围改为「整台 Mac」（`SearchModal.swift`）**：打开 `⌘F` 默认搜整台 Mac（与 Raycast / 访达一致），范围栏首位显示「整台 Mac」。
+2. **搜索速度大幅优化（`SearchModal.swift` + `FastSearch.swift`）**：
+   - 0ms 内存即时预匹配（当前目录/收藏/置顶/最近访问目录）；
+   - 50ms 轻防抖后主引擎切换为 macOS Spotlight 内存索引（`NSMetadataQuery`），直接从 `NSMetadataItem` 内存属性构造 `FileItem`（零磁盘 syscall），叠加 Raycast 风格相关性打分（精准/前缀、桌面/文稿/下载/应用、近期修改加权，系统缓存/构建目录降权）；
+   - `FastSearch.enumerate` 跳过 `.app`/`.framework` 包与 `node_modules`/`.git`/`.build`/`DerivedData`/`Pods` 等重型目录并加快首屏流式返回，用于未索引路径与中文拼音兜底。
+3. **自动化基线**：文件操作自测 201 项、界面测试 264 项、Golden 截图 19 张。
 
 ---
 

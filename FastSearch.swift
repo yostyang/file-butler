@@ -12,22 +12,37 @@ enum FastSearch {
 
     // MARK: 递归枚举（.subfolders / .folder + 条件）
 
+    private static let heavySkipDirs: Set<String> = [
+        "node_modules", ".git", ".hg", ".svn", ".build", "DerivedData", "Pods", "__pycache__", ".venv"
+    ]
+
     static func enumerate(root: URL, query: String, showHidden: Bool,
                           isCancelled: @escaping () -> Bool,
                           onBatch: @escaping Batch, done: @escaping () -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
-                                                       options: showHidden ? [] : [.skipsHiddenFiles]) else { done(); return }
+            let opts: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles, .skipsPackageDescendants]
+            guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                                                       options: opts) else { done(); return }
             var batch: [URL] = []
             var last = Date()
+            var flushedOnce = false
             func flush() {
-                if !batch.isEmpty { onBatch(batch); batch = []; last = Date() }
+                if !batch.isEmpty { onBatch(batch); batch = []; last = Date(); flushedOnce = true }
             }
             for case let u as URL in e {
                 if isCancelled() { break }
-                if query.isEmpty || u.lastPathComponent.localizedCaseInsensitiveContains(query) {
+                let name = u.lastPathComponent
+                if !showHidden && heavySkipDirs.contains(name) {
+                    if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                        e.skipDescendants()
+                        continue
+                    }
+                }
+                if query.isEmpty || name.localizedCaseInsensitiveContains(query) {
                     batch.append(u)
-                    if batch.count >= 256 || Date().timeIntervalSince(last) > 0.1 { flush() }
+                    let batchCap = flushedOnce ? 128 : 32
+                    let interval = flushedOnce ? 0.08 : 0.035
+                    if batch.count >= batchCap || Date().timeIntervalSince(last) > interval { flush() }
                 }
             }
             flush()
